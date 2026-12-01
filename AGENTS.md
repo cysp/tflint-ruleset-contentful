@@ -1,0 +1,7 @@
+# Maintaining this ruleset
+
+- For provider binding or compatibility changes, exercise the lint rule in a locked checkout with an empty Terraform data directory. Verify both validation paths in the executable test suite against the installed registry release.
+- For selector, context, or vocabulary changes, start with the [authored JSON contract](docs/validations.md). Cite first-party evidence for each newly closed value. A value that Contentful stores can still lack a defined meaning. Keep content type IDs, messages, and external type names under the author's control.
+- Test selector semantics in the domain table. Use the real TFLint executable for provider binding, evaluation, locations, and integration with other rules. Assert the finding count and the details that distinguish the intended error, paired with its source span when location matters. Keep exact wording in representative CLI examples. Follow each regression through its correction. [Development commands](README.md#development)
+- When changing CI or release tooling, start with the corresponding workflow on [terraform-provider-contentful’s merged main](https://github.com/cysp/terraform-provider-contentful/tree/main/.github/workflows). Reuse applicable code and style, pin external actions to full commit SHAs, and keep each tool version in its existing version file.
+- For packaging changes, run the [snapshot checks](README.md#development). For release preparation, publication or recovery, follow [Releasing the ruleset](docs/releasing.md).
