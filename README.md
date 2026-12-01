@@ -1,0 +1,54 @@
+# TFLint ruleset for Contentful
+
+Find mistakes in Content Type field and Array item validations before Terraform writes a model to Contentful. For example, `terraform validate` accepts `jsonencode({ enabledMarks = ["itlaic"] })` as a string. The `contentful_content_type_field_validation` rule points to the misspelling and suggests `italic`. [Validation contract](docs/validations.md)
+
+## Use
+
+Use TFLint 0.66 or later, put Terraform on PATH, and use a root whose `.terraform.lock.hcl` selects `cysp/contentful` **0.3.1**. A locked checkout with its modules available can be linted offline, without installing the provider, initializing a backend or supplying Contentful credentials.
+
+Release archives cover macOS on amd64 and arm64, Linux on 386, amd64, arm and arm64, and Windows on 386 and amd64. These are the [official TFLint 0.66 targets](https://github.com/terraform-linters/tflint/blob/v0.66.0/.goreleaser.yml).
+
+After v0.1.0 is published, add this to `.tflint.hcl`, then run `tflint --init` and `tflint`:
+
+```hcl
+plugin "contentful" {
+  enabled   = true
+  source    = "github.com/cysp/tflint-ruleset-contentful"
+  version   = "0.1.0"
+  signature = "attestation"
+}
+```
+
+The rule is enabled by default. Use `tflint --only=contentful_content_type_field_validation` to run it alone. The resource's effective provider binding determines whether it is checked, including aliases, evaluated provider sources and per-provider replacements in Terraform override files. When a bound resource has a validation to inspect, the rule reads the root’s selection with `terraform version -json`. It applies the 0.3.1 contract and skips other selected versions. [Released provider schema](https://github.com/cysp/terraform-provider-contentful/blob/ae092da4042ccd0291562135467ef8f875f973fd/docs/resources/content_type.md#schema)
+
+Put one JSON string in each validation list element. On an Array of Asset links, `size` limits the number of links and the item validation restricts their targets.
+
+```hcl
+validations = [jsonencode({ size = { max = 5 } })]
+items = {
+  type        = "Link"
+  link_type   = "Asset"
+  validations = [jsonencode({ linkMimetypeGroup = ["image", "message"] })]
+}
+```
+
+For direct local references in native Terraform syntax, a typo in a shared value points to its definition once. If a shared rule works for an Entry link and fails for two independently authored Asset links, each incompatible use gets a finding. For a serialized string or a computed collection, the range covers the supplying expression. A path such as `/enabledMarks/1` identifies the value inside it. Tools can rely on the rule ID, severity, location and reported mistake. The English wording can change.
+
+In native Terraform syntax, `jsonencode(value)` preserves known siblings of unknown or sensitive terms. Direct local references do too, including `local.rules.body` and `local.rules[0]` through a local alias. Argument expansion such as `jsonencode([value]...)` requires the encoded string to be known. Wholly unknown, sensitive and ephemeral values are skipped. A sensitive object key makes the entire object sensitive.
+
+In `.tf.json`, fully evaluated strings are checked normally. If `var.mark` is unknown, `${jsonencode({enabledMarks = [var.mark, "itlaic"]})}` still reports the literal typo. In that partial check all variable references are treated as unknown, so replacing `"itlaic"` with `var.known_mark` defers that finding even if its default is `"itlaic"`. An additional function call such as `message = upper("hello")`, an indirect local containing the encoded string, or sensitivity on the resulting string can defer inspection of the whole value.
+
+The rule skips resources with a known zero `count` or empty `for_each`. Otherwise it checks the authored body once, even when the instance count is unknown. Expressions such as `fields = each.value` or `fields = local.models[count.index]` need a specific instance and are skipped. Known siblings in an authored field or validation list are still checked.
+
+For a computed collection, the rule can check each known validation string. For example, suppose `local.rules` is `[jsonencode({ enabledMarks = [var.mark, "itlaic"] })]` and `var.mark` is unknown. With `validations = local.rules`, the rule reports the typo. With `validations = concat(local.rules, [])`, it skips the unknown encoded string. An unknown-length argument can make the entire result of `concat` unknown, including strings supplied by other arguments.
+
+TFLint evaluates `timestamp()` during inspection, so a validation that depends on the current time can produce different findings across runs.
+
+If a constant input such as `var.provider_source` selects the provider source, give TFLint the value you used for that root. For example, set `TF_VAR_provider_source=cysp/contentful` or pass the variable file to TFLint.
+
+When linting a module call, TFLint reports findings it can trace to a caller input. If a child combines validation lists with a native expression such as `concat(var.base, var.extra)`, the finding points to the argument that supplied the validation. For a computed expression that still references multiple inputs at the reported range, TFLint can report the same finding on each input. To check the child’s own definitions, lint it as a root with its own provider selection and representative inputs. For a child at `modules/model`, run the following from the parent directory. [TFLint module call caveats](https://github.com/terraform-linters/tflint/blob/v0.66.0/docs/user-guide/calling-modules.md#caveats)
+
+```sh
+terraform -chdir=modules/model init -backend=false
+tflint --chdir=modules/model --config="$PWD/.tflint.hcl" --var-file=example.tfvars
+```
