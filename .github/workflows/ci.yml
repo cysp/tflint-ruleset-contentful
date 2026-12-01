@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    concurrency:
+      group: ci-lint-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/golangci-lint.yml
+
+  govulncheck:
+    concurrency:
+      group: ci-govulncheck-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    uses: ./.github/workflows/govulncheck.yml
+
+  test:
+    concurrency:
+      group: ci-test-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    uses: ./.github/workflows/test.yml
+
+  goreleaser-check:
+    concurrency:
+      group: ci-goreleaser-check-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    uses: ./.github/workflows/goreleaser-check.yml
+
+  goreleaser-snapshot:
+    concurrency:
+      group: ci-goreleaser-snapshot-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    uses: ./.github/workflows/goreleaser-snapshot.yml
+
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - lint
+      - govulncheck
+      - test
+      - goreleaser-check
+      - goreleaser-snapshot
+    if: ${{ always() }}
+    steps:
+      - run: jq --exit-status 'length > 0 and all(.[]; .result == "success")' <<< "$RESULTS"
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+
+  create-release:
+    needs: ci
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.ci.result == 'success' }}
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write
+      id-token: write
+    uses: ./.github/workflows/release-please.yml
+    with:
+      operation: create-release

@@ -52,3 +52,20 @@ When linting a module call, TFLint reports findings it can trace to a caller inp
 terraform -chdir=modules/model init -backend=false
 tflint --chdir=modules/model --config="$PWD/.tflint.hcl" --var-file=example.tfvars
 ```
+
+## Development
+
+Use the Go version in `go.mod`, the official golangci-lint binary pinned in `.golangci-lint-version`, and the tools in `.tool-versions`. Run the executable tests with Terraform and TFLint on PATH:
+
+```sh
+go test -race -shuffle=on ./...
+go test -tags=integration -run '^TestTFLint$' -count=1 .
+```
+
+The executable suite installs the locked provider in a temporary Terraform root, checks both validation paths against `terraform providers schema -json`, and runs the plugin through TFLint. Set `PROVIDER_SCHEMA_PLUGIN` to a built `tflint-ruleset-provider-schema` executable to include the two-plugin test. Run `golangci-lint run` and `golangci-lint fmt --diff` for static analysis and formatting.
+
+To try an unreleased checkout in another root, build with `go build -o /path/to/plugins/tflint-ruleset-contentful .`. Enable `plugin "contentful" { enabled = true }` in that root’s `.tflint.hcl` and run `TFLINT_PLUGIN_DIR=/path/to/plugins tflint`.
+
+CI runs the executable suite on the latest patches of Terraform 1.16 and 1.17. Terraform 1.16 requires literal provider source addresses. The 1.17 job also exercises the two cases that use an expression for the source.
+
+Run `goreleaser release --snapshot --clean` followed by `bash scripts/verify-release.sh` to check the release archives and load the host binary with TFLint. For release PRs, publication and recovery, see [Releasing the ruleset](docs/releasing.md).
