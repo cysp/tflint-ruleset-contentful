@@ -3,6 +3,7 @@ module github.com/cysp/tflint-ruleset-contentful
 go 1.27.4
 
 require (
+	github.com/apparentlymart/go-textseg/v17 v17.0.1
 	github.com/hashicorp/hcl/v2 v2.25.0
 	github.com/hashicorp/terraform-registry-address v0.5.0
 	github.com/terraform-linters/tflint-plugin-sdk v0.25.0
@@ -12,7 +13,6 @@ require (
 require (
 	github.com/agext/levenshtein v1.2.1 // indirect
 	github.com/apparentlymart/go-textseg/v15 v15.0.0 // indirect
-	github.com/apparentlymart/go-textseg/v17 v17.0.1 // indirect
 	github.com/fatih/color v1.13.0 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
