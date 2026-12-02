@@ -222,7 +222,7 @@ func (a *diagnostics) validation(v value, c fieldContext, node string) {
 		}
 		if k == "relationshipType" {
 			count++
-			a.report(arg.keyAt, "relationshipType requires the Compose assembly-types header, which cysp/contentful v0.3.1 does not send")
+			a.report(arg.keyAt, "relationshipType requires the Compose assembly-types header")
 			continue
 		}
 		if _, ok := contexts[k]; !ok {

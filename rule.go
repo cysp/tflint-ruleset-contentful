@@ -16,12 +16,12 @@ import (
 	"github.com/zclconf/go-cty/cty/convert"
 )
 
-type validationRule struct {
-	tflint.DefaultRule
-	selectionOnce sync.Once
-	compatible    bool
-	selectionErr  error
-}
+const (
+	providerAddress = "registry.terraform.io/cysp/contentful"
+	resourceName    = "contentful_content_type"
+)
+
+type validationRule struct{ tflint.DefaultRule }
 
 func (*validationRule) Name() string { return "contentful_content_type_field_validation" }
 func (*validationRule) Link() string {
@@ -65,13 +65,6 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 			continue
 		}
 		list := reader.read(fields.Expr, fieldList)
-		if reader.err == nil && !slices.ContainsFunc(list.elements, hasValidation) {
-			continue
-		}
-		r.selectionOnce.Do(func() { r.compatible, r.selectionErr = selectedRelease(runner) })
-		if !r.compatible {
-			return r.selectionErr
-		}
 		spaceID := sync.OnceValue(func() string {
 			if attr := block.Body.Attributes["space_id"]; attr != nil {
 				return reader.read(attr.Expr, jsonValue).str
@@ -98,15 +91,6 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 		}
 	}
 	return nil
-}
-
-func hasValidation(field value) bool {
-	known := func(rule value) bool { return rule.kind != "" }
-	if slices.ContainsFunc(field.get("validations").elements, known) {
-		return true
-	}
-	typ := field.get("type").str
-	return (typ == "" || typ == "Array") && slices.ContainsFunc(field.get("items").get("validations").elements, known)
 }
 
 // Inspect authored expressions for an unknown instance count. Only a known

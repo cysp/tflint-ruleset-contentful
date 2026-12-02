@@ -14,17 +14,18 @@ import (
 	"testing"
 )
 
-// One editor session opens three different Terraform roots. Only the middle
-// root lacks a provider selection, and each document has a distinct error.
+// One editor session switches between provider bindings. The final root has no lock file.
 func testLanguageServerRoots(t *testing.T) {
 	docs := []struct {
 		root, mark string
 	}{
 		{fixture(t), "firstMark"},
-		{fixture(t), "missingProviderMark"},
+		{fixture(t), "otherProviderMark"},
 		{fixture(t), "lastMark"},
 	}
-	if err := os.Remove(filepath.Join(docs[1].root, ".terraform.lock.hcl")); err != nil {
+	versions := filepath.Join(docs[1].root, "versions.tf")
+	writeFile(t, versions, replaceOnce(t, readFile(t, versions), "cysp/contentful", "example/other"))
+	if err := os.Remove(filepath.Join(docs[2].root, ".terraform.lock.hcl")); err != nil {
 		t.Fatal(err)
 	}
 	var input bytes.Buffer
@@ -61,6 +62,9 @@ func testLanguageServerRoots(t *testing.T) {
 	send("exit", nil, 0)
 
 	cmd := exec.CommandContext(t.Context(), "tflint", "--langserver", "--config="+filepath.Join(docs[0].root, ".tflint.hcl"))
+	// Resolve TFLint first, then start the editor session without Terraform on PATH.
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("TF_DATA_DIR", t.TempDir())
 	var stderr bytes.Buffer
 	cmd.Dir, cmd.Stdin, cmd.Stderr = t.TempDir(), &input, &stderr
 	output, err := cmd.Output()
