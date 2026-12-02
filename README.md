@@ -4,11 +4,13 @@ Find mistakes in Content Type field and Array item validations before Terraform 
 
 ## Use
 
-Use TFLint 0.66 or later. In this checkout, the rule checks authored `fields[*].validations` and `fields[*].items.validations` on `contentful_content_type` resources bound to `cysp/contentful`, regardless of provider version. With the plugin and referenced modules available locally, TFLint can lint offline without Terraform CLI, a dependency lock file, an installed provider or Contentful credentials. To use this unreleased behavior, build the plugin from source as described under [Development](#development).
+This checkout requires **TFLint 0.62.0 or later**. Version 0.62.0 introduced enforcement of `signature = "attestation"` during plugin installation. To match your project's Terraform language semantics, use TFLint 0.65 for Terraform 1.16 and TFLint 0.66 for Terraform 1.17. Evaluated provider sources such as `source = var.provider_source` require TFLint 0.66 or later with the default Terraform rules enabled. [TFLint signature modes](https://github.com/terraform-linters/tflint/pull/2483) · [Terraform 1.16 support](https://github.com/terraform-linters/tflint/blob/v0.65.0/docs/user-guide/compatibility.md) · [Terraform 1.17 support](https://github.com/terraform-linters/tflint/pull/2687)
+
+The rule checks authored `fields[*].validations` and `fields[*].items.validations` on `contentful_content_type` resources bound to `cysp/contentful`, regardless of provider version. With the plugin and referenced modules available locally, TFLint can lint offline without Terraform CLI, a dependency lock file, an installed provider or Contentful credentials. To use this unreleased behavior, build the plugin from source as described under [Development](#development).
 
 Release archives cover macOS on amd64 and arm64, Linux on 386, amd64, arm and arm64, and Windows on 386 and amd64. These are the [official TFLint 0.66 targets](https://github.com/terraform-linters/tflint/blob/v0.66.0/.goreleaser.yml).
 
-The published ruleset v0.1.0 uses Terraform on PATH to read the root `.terraform.lock.hcl` and checks validations only when it selects `cysp/contentful` 0.3.1. To install that release, add the following to `.tflint.hcl`, then run `tflint --init` and `tflint`.
+The published ruleset v0.1.0 requires TFLint 0.66.0 or later. It uses Terraform on PATH to read the root `.terraform.lock.hcl` and checks validations only when it selects `cysp/contentful` 0.3.1. To install that release, add the following to `.tflint.hcl`, then run `tflint --init` and `tflint`.
 
 ```hcl
 plugin "contentful" {
@@ -67,6 +69,6 @@ Run `golangci-lint run` and `golangci-lint fmt --diff` for static analysis and f
 
 To try an unreleased checkout in another root, build with `go build -o /path/to/plugins/tflint-ruleset-contentful .`. Enable `plugin "contentful" { enabled = true }` in that root’s `.tflint.hcl` and run `TFLINT_PLUGIN_DIR=/path/to/plugins tflint`.
 
-CI runs the executable suite on the latest patches of Terraform 1.16 and 1.17. Terraform 1.16 requires literal provider source addresses. The 1.17 job also exercises the two cases that use an expression for the source.
+CI runs the executable suite on the latest patches of Terraform 1.14, 1.16 and 1.17, paired respectively with TFLint 0.62.0, 0.65.0 and the development pin in `.tool-versions`. The Terraform 1.17 job also exercises evaluated provider sources.
 
 Run `goreleaser release --snapshot --clean` followed by `bash scripts/verify-release.sh` to check the release archives and load the host binary with TFLint. For release PRs, publication and recovery, see [Releasing the ruleset](docs/releasing.md).
