@@ -4,19 +4,19 @@ Find mistakes in Content Type field and Array item validations before Terraform 
 
 ## Use
 
-This checkout requires **TFLint 0.62.0 or later**. Version 0.62.0 introduced enforcement of `signature = "attestation"` during plugin installation. To match your project's Terraform language semantics, use TFLint 0.65 for Terraform 1.16 and TFLint 0.66 for Terraform 1.17. Evaluated provider sources such as `source = var.provider_source` require TFLint 0.66 or later with the default Terraform rules enabled. [TFLint signature modes](https://github.com/terraform-linters/tflint/pull/2483) · [Terraform 1.16 support](https://github.com/terraform-linters/tflint/blob/v0.65.0/docs/user-guide/compatibility.md) · [Terraform 1.17 support](https://github.com/terraform-linters/tflint/pull/2687)
+The ruleset requires **TFLint 0.62.0 or later**. Version 0.62.0 introduced enforcement of `signature = "attestation"` during plugin installation. To match your project's Terraform language semantics, use TFLint 0.65 for Terraform 1.16 and TFLint 0.66 for Terraform 1.17. Evaluated provider sources such as `source = var.provider_source` require TFLint 0.66 or later with the default Terraform rules enabled. [TFLint signature modes](https://github.com/terraform-linters/tflint/pull/2483) · [Terraform 1.16 support](https://github.com/terraform-linters/tflint/blob/v0.65.0/docs/user-guide/compatibility.md) · [Terraform 1.17 support](https://github.com/terraform-linters/tflint/pull/2687)
 
-The rule checks authored `fields[*].validations` and `fields[*].items.validations` on `contentful_content_type` resources bound to `cysp/contentful`, regardless of provider version. With the plugin and referenced modules available locally, TFLint can lint offline without Terraform CLI, a dependency lock file, an installed provider or Contentful credentials. To use this unreleased behavior, build the plugin from source as described under [Development](#development).
+The rule checks authored `fields[*].validations` and `fields[*].items.validations` on `contentful_content_type` resources bound to `cysp/contentful`, regardless of provider version. With the plugin and referenced modules available locally, TFLint can lint offline without Terraform CLI, a dependency lock file, an installed provider or Contentful credentials.
 
 Release archives cover macOS on amd64 and arm64, Linux on 386, amd64, arm and arm64, and Windows on 386 and amd64. These are the [official TFLint 0.66 targets](https://github.com/terraform-linters/tflint/blob/v0.66.0/.goreleaser.yml).
 
-The published ruleset v0.1.0 requires TFLint 0.66.0 or later. It uses Terraform on PATH to read the root `.terraform.lock.hcl` and checks validations only when it selects `cysp/contentful` 0.3.1. To install that release, add the following to `.tflint.hcl`, then run `tflint --init` and `tflint`.
+To install the ruleset, add the following to `.tflint.hcl`, then run `tflint --init` and `tflint`.
 
 ```hcl
 plugin "contentful" {
   enabled   = true
   source    = "github.com/cysp/tflint-ruleset-contentful"
-  version   = "0.1.0"
+  version   = "0.2.0"
   signature = "attestation"
 }
 ```
