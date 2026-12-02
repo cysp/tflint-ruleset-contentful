@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.1.0...v0.2.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* The enabled-by-default rule can now report findings and exit 2 in roots whose selected cysp/contentful version was previously skipped.
+
+### Features
+
+* lint Contentful validations regardless of provider version ([a6f996a](https://github.com/cysp/tflint-ruleset-contentful/commit/a6f996adbe515357dcd3ea6840177827e89460be))
+* support TFLint 0.62 and later ([7019580](https://github.com/cysp/tflint-ruleset-contentful/commit/7019580b10046d6aec0fa01fe342f9fe7d5c043e))
+
 ## 0.1.0 (2026-12-02)
 
 
