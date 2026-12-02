@@ -9,7 +9,7 @@ var version = "dev"
 
 func main() {
 	s := &tflint.BuiltinRuleSet{
-		Name: "contentful", Version: version, Constraint: ">= 0.66.0",
+		Name: "contentful", Version: version, Constraint: ">= 0.62.0",
 		Rules: []tflint.Rule{&validationRule{}},
 	}
 	plugin.Serve(&plugin.ServeOpts{RuleSet: s})

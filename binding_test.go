@@ -17,22 +17,27 @@ func testProviderBinding(t *testing.T) {
 		broken := replaceOnce(t, source, `"bold"`, `"futureMark"`)
 		writeFile(t, main, broken)
 		command(t, root, 0, "terraform", "validate")
-		lint(t, root, mistake)
+		lintSpans(t, root, "main.tf", broken, map[string]string{mistake: `"futureMark"`})
 		writeFile(t, main, source)
 		lint(t, root)
 	}
 	for _, source := range []string{`var.provider_source`, `format("%s/%s", "cysp", "contentful")`} {
 		t.Run("evaluated source/"+source, func(t *testing.T) {
 			root := fixture(t)
+			// Keep TFLint's default bundled Terraform rules enabled for these sources.
+			writeFile(t, filepath.Join(root, ".tflint.hcl"), `plugin "contentful" { enabled = true }`)
 			versions := filepath.Join(root, "versions.tf")
 			config := replaceOnce(t, readFile(t, versions), `"cysp/contentful"`, source)
-			writeFile(t, versions, config+`
+			if source == `var.provider_source` {
+				config += `
 variable "provider_source" {
   type    = string
   const   = true
   default = "cysp/contentful"
 }
-`)
+`
+			}
+			writeFile(t, versions, config+`terraform { required_version = ">= 1.17" }`)
 			checkBound(t, root, readFile(t, filepath.Join(root, "main.tf")))
 		})
 	}
