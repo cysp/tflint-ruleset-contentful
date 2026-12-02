@@ -77,70 +77,49 @@ variable "provider_source" {
 		writeFile(t, filepath.Join(root, "override.tf"), `resource "contentful_content_type" "article" { provider = cms.editor }`)
 		lint(t, root)
 	})
+	t.Run("invalid fields expression", func(t *testing.T) {
+		root := fixture(t)
+		override := filepath.Join(root, "override.tf")
+		source := `resource "contentful_content_type" "article" { fields = tolist([])[0] }`
+		writeFile(t, override, source)
+		data := command(t, root, 1, "tflint", "--format=json")
+		if !strings.Contains(string(data), "Invalid index") {
+			t.Fatalf("expected the fields expression error: %s", data)
+		}
+		writeFile(t, override, replaceOnce(t, source, "tolist([])[0]", "[]"))
+		lint(t, root)
+	})
 }
 
-func testProviderSelection(t *testing.T) {
+func testProviderVersions(t *testing.T) {
 	t.Setenv("TF_DATA_DIR", t.TempDir())
-	root := fixture(t)
-	lock := filepath.Join(root, ".terraform.lock.hcl")
-	selected := readFile(t, lock)
-	if err := os.Remove(lock); err != nil {
-		t.Fatal(err)
-	}
-	main := filepath.Join(root, "main.tf")
-	original := readFile(t, main)
-	prefix, _, ok := strings.Cut(original, "  fields = [")
-	if !ok {
-		t.Fatal("missing fields in fixture")
-	}
-	const array = `{ id = "tags", name = "Tags", localized = false, required = false, type = "Array", items = { type = "Symbol", validations = `
-	for _, tc := range []struct {
-		name, meta, fields string
-		needsSelection     bool
-	}{
-		{"zero count", "count = 0", "[local.rich_field]", false},
-		{"empty for_each", "for_each = {}", "[local.rich_field]", false},
-		{"empty fields", "", "[]", false},
-		{"unavailable rules", "", `[
-			{ id = "title", name = "Title", type = "Symbol", localized = false, required = false },
-			merge(local.rich_field, { id = "empty", validations = [] }),
-			merge(local.rich_field, { validations = [var.serialized, sensitive("{}")] }),
-			` + array + `[var.serialized] } }
-		]`, false},
-		{"valid field rule", "", `[merge(local.rich_field, { validations = [jsonencode({enabledMarks = ["italic"]})] })]`, true},
-		{"malformed item rule", "", "[" + array + `[var.serialized, "{"] } }]`, true},
-		{"JSON null", "", `[merge(local.rich_field, { validations = ["null"] })]`, true},
+	for _, tc := range []struct{ name, version string }{
+		{"older release", "0.3.0"},
+		{"future release", "9.0.0"},
+		{"no version constraint or lock file", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			writeFile(t, main, prefix+tc.meta+"\n  fields = "+tc.fields+"\n}\n")
-			if !tc.needsSelection {
-				lint(t, root)
-				return
+			root := fixture(t)
+			versions := filepath.Join(root, "versions.tf")
+			lock := filepath.Join(root, ".terraform.lock.hcl")
+			if tc.version == "" {
+				writeFile(t, versions, replaceOnce(t, readFile(t, versions), "      version = \"= 0.3.1\"\n", ""))
+				if err := os.Remove(lock); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeFile(t, versions, replaceOnce(t, readFile(t, versions), "= 0.3.1", "= "+tc.version))
+				writeFile(t, lock, `provider "registry.terraform.io/cysp/contentful" { version = "`+tc.version+`" }`)
 			}
-			data := command(t, root, 1, "tflint", "--format=json")
-			if !strings.Contains(string(data), "missing cysp/contentful provider selection") {
-				t.Fatalf("expected a provider setup error: %s", data)
-			}
-		})
-	}
 
-	broken := replaceOnce(t, original, `"italic"`, `"itlaic"`)
-	writeFile(t, main, broken)
-	versions := filepath.Join(root, "versions.tf")
-	writeFile(t, versions, replaceOnce(t, readFile(t, versions), "= 0.3.1", "~> 0.3.0"))
-	writeFile(t, lock, `provider "registry.terraform.io/cysp/contentful" { version = "0.3.0" }`)
-	lint(t, root)
-	invalidFields := prefix + "  fields = tolist([])[0]\n}\n"
-	writeFile(t, main, invalidFields)
-	lint(t, root)
-	writeFile(t, lock, selected)
-	writeFile(t, main, broken)
-	lint(t, root, `unknown enabledMarks value "itlaic"; did you mean "italic"?`)
-	writeFile(t, main, original)
-	lint(t, root)
-	writeFile(t, main, invalidFields)
-	data := command(t, root, 1, "tflint", "--format=json")
-	if !strings.Contains(string(data), "Invalid index") {
-		t.Fatalf("expected the fields expression error: %s", data)
+			main := filepath.Join(root, "main.tf")
+			original := readFile(t, main)
+			source := replaceOnce(t, original, `"bold"`, `"futureMark"`)
+			source = replaceOnce(t, source, `\"message\"`, `\"image/png\"`)
+			writeFile(t, main, source)
+			lint(t, root, `unknown enabledMarks value "futureMark"`, `unknown linkMimetypeGroup value "image/png"`)
+			writeFile(t, main, original)
+			lint(t, root)
+		})
 	}
 }

@@ -4,11 +4,11 @@ Find mistakes in Content Type field and Array item validations before Terraform 
 
 ## Use
 
-Use TFLint 0.66 or later, put Terraform on PATH, and use a root whose `.terraform.lock.hcl` selects `cysp/contentful` **0.3.1**. A locked checkout with its modules available can be linted offline, without installing the provider, initializing a backend or supplying Contentful credentials.
+Use TFLint 0.66 or later. In this checkout, the rule checks authored `fields[*].validations` and `fields[*].items.validations` on `contentful_content_type` resources bound to `cysp/contentful`, regardless of provider version. With the plugin and referenced modules available locally, TFLint can lint offline without Terraform CLI, a dependency lock file, an installed provider or Contentful credentials. To use this unreleased behavior, build the plugin from source as described under [Development](#development).
 
 Release archives cover macOS on amd64 and arm64, Linux on 386, amd64, arm and arm64, and Windows on 386 and amd64. These are the [official TFLint 0.66 targets](https://github.com/terraform-linters/tflint/blob/v0.66.0/.goreleaser.yml).
 
-After v0.1.0 is published, add this to `.tflint.hcl`, then run `tflint --init` and `tflint`:
+The published ruleset v0.1.0 uses Terraform on PATH to read the root `.terraform.lock.hcl` and checks validations only when it selects `cysp/contentful` 0.3.1. To install that release, add the following to `.tflint.hcl`, then run `tflint --init` and `tflint`.
 
 ```hcl
 plugin "contentful" {
@@ -19,7 +19,7 @@ plugin "contentful" {
 }
 ```
 
-The rule is enabled by default. Use `tflint --only=contentful_content_type_field_validation` to run it alone. The resource's effective provider binding determines whether it is checked, including aliases, evaluated provider sources and per-provider replacements in Terraform override files. When a bound resource has a validation to inspect, the rule reads the root’s selection with `terraform version -json`. It applies the 0.3.1 contract and skips other selected versions. [Released provider schema](https://github.com/cysp/terraform-provider-contentful/blob/ae092da4042ccd0291562135467ef8f875f973fd/docs/resources/content_type.md#schema)
+The rule is enabled by default. Use `tflint --only=contentful_content_type_field_validation` to run it alone. The resource's effective provider binding determines whether it is checked, including aliases, evaluated provider sources and per-provider replacements in Terraform override files.
 
 Put one JSON string in each validation list element. On an Array of Asset links, `size` limits the number of links and the item validation restricts their targets.
 
@@ -46,10 +46,9 @@ TFLint evaluates `timestamp()` during inspection, so a validation that depends o
 
 If a constant input such as `var.provider_source` selects the provider source, give TFLint the value you used for that root. For example, set `TF_VAR_provider_source=cysp/contentful` or pass the variable file to TFLint.
 
-When linting a module call, TFLint reports findings it can trace to a caller input. If a child combines validation lists with a native expression such as `concat(var.base, var.extra)`, the finding points to the argument that supplied the validation. For a computed expression that still references multiple inputs at the reported range, TFLint can report the same finding on each input. To check the child’s own definitions, lint it as a root with its own provider selection and representative inputs. For a child at `modules/model`, run the following from the parent directory. [TFLint module call caveats](https://github.com/terraform-linters/tflint/blob/v0.66.0/docs/user-guide/calling-modules.md#caveats)
+When linting a module call, TFLint reports findings it can trace to a caller input. If a child combines validation lists with a native expression such as `concat(var.base, var.extra)`, the finding points to the argument that supplied the validation. For a computed expression that still references multiple inputs at the reported range, TFLint can report the same finding on each input. To check the child’s own definitions, lint it as a root with representative inputs. For a child at `modules/model`, run the following from the parent directory. [TFLint module call caveats](https://github.com/terraform-linters/tflint/blob/v0.66.0/docs/user-guide/calling-modules.md#caveats)
 
 ```sh
-terraform -chdir=modules/model init -backend=false
 tflint --chdir=modules/model --config="$PWD/.tflint.hcl" --var-file=example.tfvars
 ```
 
@@ -62,7 +61,9 @@ go test -race -shuffle=on ./...
 go test -tags=integration -run '^TestTFLint$' -count=1 .
 ```
 
-The executable suite installs the locked provider in a temporary Terraform root, checks both validation paths against `terraform providers schema -json`, and runs the plugin through TFLint. Set `PROVIDER_SCHEMA_PLUGIN` to a built `tflint-ruleset-provider-schema` executable to include the two-plugin test. Run `golangci-lint run` and `golangci-lint fmt --diff` for static analysis and formatting.
+The executable suite installs the locked `cysp/contentful` 0.3.1 release in a temporary Terraform root, checks both validation paths against `terraform providers schema -json`, and runs the plugin through TFLint. Set `PROVIDER_SCHEMA_PLUGIN` to a built `tflint-ruleset-provider-schema` executable to include the two-plugin test. [Released provider schema](https://github.com/cysp/terraform-provider-contentful/blob/ae092da4042ccd0291562135467ef8f875f973fd/docs/resources/content_type.md#schema)
+
+Run `golangci-lint run` and `golangci-lint fmt --diff` for static analysis and formatting.
 
 To try an unreleased checkout in another root, build with `go build -o /path/to/plugins/tflint-ruleset-contentful .`. Enable `plugin "contentful" { enabled = true }` in that root’s `.tflint.hcl` and run `TFLINT_PLUGIN_DIR=/path/to/plugins tflint`.
 

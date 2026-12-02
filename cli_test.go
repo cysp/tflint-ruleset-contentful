@@ -182,7 +182,7 @@ func TestTFLint(t *testing.T) {
 	checkReleasedSchema(t, control)
 	command(t, control, 0, "terraform", "validate")
 	lint(t, control)
-	t.Run("provider selection", testProviderSelection)
+	t.Run("provider versions", testProviderVersions)
 	t.Run("language server roots", testLanguageServerRoots)
 
 	t.Run("authored ranges", func(t *testing.T) {
@@ -387,7 +387,7 @@ locals {
 		src = replaceOnce(t, src, `\"linkMimetypeGroup\":[\"message\"]`, `\"relationshipType\":[\"Composition\"]`)
 		writeFile(t, main, src)
 		command(t, root, 0, "terraform", "validate")
-		lint(t, root, `relationshipType requires the Compose assembly-types header, which cysp/contentful v0.3.1 does not send (at "/relationshipType")`)
+		lint(t, root, `relationshipType requires the Compose assembly-types header (at "/relationshipType")`)
 		writeFile(t, main, replaceOnce(t, src, "relationshipType", "linkContentType"))
 		lint(t, root)
 	})

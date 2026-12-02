@@ -33,7 +33,7 @@ The prior CMA experiments accepted scalar link filters, fractional numeric bound
 
 Contentful’s migration schema accepts strings for `dateRange.before` and `dateRange.after` without parsing dates. The CMA trials preserved both `"before":"bad"` and `"before":123` alongside a valid `min`. The plugin checks calendar validity and ordering only on the endpoints. [Migration date-range schema](https://github.com/contentful/contentful-migration/blob/e0f2f80a1d8b0dcc6ce0730a230a096693ddf27a/src/lib/offline-api/validator/schema/field-validations-schema.ts#L15-L21)
 
-`relationshipType: ["Composition"]` is a legacy Compose selector for Entry references. Prior trials found it in a portal-authored model when read with the `assembly-types` feature header. An ordinary CMA PUT rejected the same rule. Provider 0.3.1 exposes an access token and API URL and sends ordinary writes. The plugin diagnoses this selector on that release. [Compose CLI feature header](https://www.contentful.com/developers/docs/compose/legacy/cli-tools/) · [Released provider configuration](https://github.com/cysp/terraform-provider-contentful/blob/ae092da4042ccd0291562135467ef8f875f973fd/docs/index.md#schema)
+`relationshipType: ["Composition"]` is a legacy Compose selector for Entry references. Prior trials found it in a portal-authored model when read with the `assembly-types` feature header. An ordinary CMA PUT rejected the same rule. The plugin checks validations for ordinary CMA writes and reports this selector. [Compose CLI feature header](https://www.contentful.com/developers/docs/compose/legacy/cli-tools/)
 
 ## Vocabularies
 
