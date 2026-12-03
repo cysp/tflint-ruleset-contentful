@@ -25,20 +25,49 @@ import (
 // only available HCL range is the expression supplying the entire value.
 type origin struct {
 	hcl.Range
-	path   string
-	inputs []hcl.Range // child-module argument references for a computed value
+	path    string
+	inputs  []hcl.Range // child-module argument references for a computed value
+	inexact bool        // the path ends at a collection whose next index is unknown
 }
 
 var escapePointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 
 func (o origin) child(key string) origin {
-	o.path += "/" + escapePointerToken.Replace(key)
+	if !o.inexact {
+		o.path += "/" + escapePointerToken.Replace(key)
+	}
 	return o
+}
+
+// A partially known sequence stores only definite elements. Elements at and
+// after the first gap still exist, but their output indexes are unknown.
+type sequenceShape struct {
+	firstGap *int
+	tuple    bool // the authored result is a tuple even when cty cannot type it yet
+}
+
+func (s *sequenceShape) addGap(i int) {
+	if s.firstGap == nil {
+		s.firstGap = new(i)
+	}
+}
+
+func (s sequenceShape) fixedIndex(i int) bool {
+	return s.firstGap == nil || i < *s.firstGap
+}
+
+func (s sequenceShape) elementOrigin(at origin, i int) origin {
+	if !s.fixedIndex(i) {
+		at.inexact = true
+		return at
+	}
+	return at.child(strconv.Itoa(i))
 }
 
 // Keep the expression ranges and the known members of partially known objects.
 // A missing member and an explicitly unknown member have different meanings.
 type value struct {
+	sequenceShape
 	kind        string // "" is unknown
 	at, keyAt   origin
 	use         *origin // local reference placing this value in its surrounding context
@@ -48,6 +77,7 @@ type value struct {
 	elements    []value
 	unknownKeys bool
 
+	marked           bool // the collection itself is protected
 	partialSetMember bool // may coalesce with another member when its value becomes known
 }
 
@@ -57,7 +87,7 @@ func (v value) keys() []string {
 }
 
 func (v value) hasFixedPositions() bool {
-	return v.kind == "array" && !slices.ContainsFunc(v.elements, func(el value) bool { return el.partialSetMember })
+	return v.kind == "array" && v.firstGap == nil && !slices.ContainsFunc(v.elements, func(el value) bool { return el.partialSetMember })
 }
 
 // A rule can be valid in one field and invalid in another. Keep the local
@@ -84,7 +114,21 @@ func (v value) placedMember(key string) value {
 }
 
 func (v value) placedElement(i int) value {
-	return v.placed(v.elements[i], strconv.Itoa(i))
+	child := v.elements[i]
+	if v.use != nil {
+		at := v.elementOrigin(*v.use, i)
+		child.use = &at
+	}
+	return child
+}
+
+func (v *value) appendSequence(part value) {
+	if part.firstGap != nil {
+		v.addGap(len(v.elements) + *part.firstGap)
+	}
+	for i := range part.elements {
+		v.elements = append(v.elements, part.placedElement(i))
+	}
 }
 
 type expressionReader struct {
@@ -268,38 +312,73 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 func (a *expressionReader) readConcat(call *hclsyntax.FunctionCallExpr, p position, bound boundValue) value {
 	at := origin{Range: call.Range()}
 	args := make([]cty.Value, len(call.Args))
+	allKnown := true
 	for i, arg := range call.Args {
 		args[i] = a.evaluate(arg)
+		if args[i].IsMarked() {
+			return value{at: at, marked: true}
+		}
+		typ := args[i].Type()
+		if args[i].IsNull() || !typ.IsTupleType() && !typ.IsListType() && typ != cty.DynamicPseudoType {
+			return a.readEvaluated(call, p, bound)
+		}
+		allKnown = allKnown && args[i].IsKnown()
 	}
-	result, err := stdlib.Concat(args...)
-	if err != nil || !result.IsKnown() {
-		return fromValue(a.effective(call, bound), at, p)
+	target, err := stdlib.ConcatFunc.ReturnTypeForValues(args)
+	if err != nil {
+		return a.readEvaluated(call, p, bound)
 	}
-	if result.IsMarked() {
-		return value{at: at}
+	if !allKnown {
+		host := a.effective(call, bound)
+		if host.IsKnown() || host.IsMarked() {
+			return fromValue(host, at, p)
+		}
 	}
 	list := value{kind: "array", at: at}
-	elements := result.ElementIterator()
-	offset := 0
+	hasTuple, unresolvedType := false, false
 	for i, arg := range args {
 		source := origin{Range: call.Args[i].Range()}
-		end := offset + arg.LengthInt()
-		input := a.readBound(call.Args[i], p, bound.slice(offset, end))
-		offset = end
-		j := 0
-		for it := arg.ElementIterator(); it.Next(); {
-			_, original := it.Element()
-			elements.Next()
-			_, element := elements.Element()
-
-			if len(input.elements) == arg.LengthInt() && original.Type().Equals(element.Type()) {
-				list.elements = append(list.elements, input.placedElement(j))
-			} else {
-				list.elements = append(list.elements, fromValue(element, source.child(strconv.Itoa(j)), p.element()))
+		var binding boundValue
+		if list.firstGap == nil && arg.IsKnown() {
+			start := len(list.elements)
+			binding = bound.slice(start, start+arg.LengthInt())
+		}
+		input := a.readBound(call.Args[i], p, binding)
+		if input.marked {
+			return value{at: at, marked: true}
+		}
+		typ := arg.Type()
+		hasTuple = hasTuple || typ.IsTupleType() || typ == cty.DynamicPseudoType && input.tuple
+		unresolvedType = unresolvedType || typ.HasDynamicTypes() && !arg.IsWhollyKnown()
+		converted := arg
+		if target.IsListType() {
+			converted, err = convert.Convert(arg, target)
+			if err != nil {
+				return a.readEvaluated(call, p, bound)
 			}
+		}
+		sameMembers := !arg.IsKnown() || input.firstGap == nil && len(input.elements) == arg.LengthInt()
+		if input.kind == "array" && converted.Type().Equals(typ) && sameMembers {
+			list.appendSequence(input)
+			continue
+		}
+		if !converted.IsKnown() {
+			list.addGap(len(list.elements))
+			continue
+		}
+		j := 0
+		for it := converted.ElementIterator(); it.Next(); {
+			_, element := it.Element()
+			list.elements = append(list.elements, fromValue(element, source.child(strconv.Itoa(j)), p.element()))
 			j++
 		}
 	}
+	// A future binding for list(any) can change the common element type.
+	// A tuple operand, including a filtered tuple, rules out that conversion.
+	if unresolvedType && !hasTuple {
+		return value{at: at}
+	}
+	list.tuple = !target.IsListType()
 	return list
 }
 
@@ -332,7 +411,7 @@ func (a *expressionReader) readJSONTemplate(e hcl.Expression, p position, bound 
 
 func (v *value) placeTemplate(at origin) {
 	if v.at.Filename == decodedTemplateFile {
-		if v.kind == "duplicate JSON member" {
+		if v.kind == "duplicate JSON member" && !at.inexact {
 			at.path += v.at.path
 		}
 		v.at = at
@@ -348,7 +427,7 @@ func (v *value) placeTemplate(at origin) {
 		v.members[k] = child
 	}
 	for i := range v.elements {
-		v.elements[i].placeTemplate(at.child(strconv.Itoa(i)))
+		v.elements[i].placeTemplate(v.elementOrigin(at, i))
 	}
 }
 
@@ -475,8 +554,8 @@ func sequenceIndex(key cty.Value, length int) (int, bool) {
 }
 
 func fromValue(v cty.Value, at origin, p position) value {
-	n := value{at: at}
-	if v.IsMarked() || !v.IsKnown() {
+	n := value{at: at, marked: v.IsMarked()}
+	if n.marked || !v.IsKnown() {
 		return n
 	}
 	if p == encodedRule {

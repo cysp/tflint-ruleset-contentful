@@ -593,6 +593,7 @@ type forElement struct {
 	key   string
 }
 type forProjection struct {
+	sequenceShape
 	elements []forElement
 	groups   map[string][]int
 	host     boundValue
@@ -610,7 +611,7 @@ func (a *expressionReader) projectFor(e *hclsyntax.ForExpr) *forProjection {
 		return nil
 	}
 	defer func() { a.scope = outer }()
-	result := &forProjection{}
+	result := &forProjection{tuple: e.KeyExpr == nil}
 	// The SDK can evaluate the whole comprehension in module scope, including
 	// Terraform functions that have no implementation in the iterator scope.
 	if e.Range().Filename != decodedTemplateFile && !outer.dependsOn(e) {
@@ -630,8 +631,15 @@ func (a *expressionReader) projectFor(e *hclsyntax.ForExpr) *forProjection {
 		a.scope = scope
 		if e.CondExpr != nil {
 			cond, err := convert.Convert(a.evaluate(e.CondExpr), cty.Bool)
-			if err != nil || cond.IsMarked() || !cond.IsKnown() || cond.IsNull() {
+			if err != nil || cond.IsMarked() || cond.IsNull() {
 				return nil
+			}
+			if !cond.IsKnown() {
+				if e.KeyExpr != nil {
+					return nil
+				}
+				result.addGap(len(result.elements))
+				continue
 			}
 			if !cond.True() {
 				continue
@@ -663,9 +671,14 @@ func (a *expressionReader) readFor(e *hclsyntax.ForExpr, p position, bound bound
 		return value{}, false
 	}
 	bound = projection.host.or(bound)
+	if projection.firstGap != nil {
+		if host := a.effective(e, bound); host.IsKnown() || host.IsMarked() {
+			return a.readEvaluated(e, p, bound), true
+		}
+	}
 	outer := a.scope
 	defer func() { a.scope = outer }()
-	result := value{kind: "array", at: origin{Range: e.Range()}}
+	result := value{kind: "array", at: origin{Range: e.Range()}, sequenceShape: projection.sequenceShape}
 	if e.KeyExpr != nil {
 		result.kind = "object"
 		result.members = map[string]value{}
@@ -673,7 +686,11 @@ func (a *expressionReader) readFor(e *hclsyntax.ForExpr, p position, bound bound
 	for i, elem := range projection.elements {
 		a.scope = elem.scope
 		if e.KeyExpr == nil {
-			result.elements = append(result.elements, a.readBound(e.ValExpr, p.element(), bound.child(cty.NumberIntVal(int64(i)))))
+			var source boundValue
+			if projection.fixedIndex(i) {
+				source = bound.child(cty.NumberIntVal(int64(i)))
+			}
+			result.elements = append(result.elements, a.readBound(e.ValExpr, p.element(), source))
 			continue
 		}
 		key := elem.key
@@ -720,7 +737,7 @@ func (a *expressionReader) selectFor(e *hclsyntax.ForExpr, p position, keys []so
 	var ok bool
 	if e.KeyExpr == nil {
 		i, ok = sequenceIndex(keys[0].index, len(projected.elements))
-		if !ok || keys[0].selectKey {
+		if !ok || keys[0].selectKey || !projected.fixedIndex(i) {
 			return value{}, false
 		}
 	} else {

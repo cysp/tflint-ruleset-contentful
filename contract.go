@@ -83,7 +83,7 @@ func (a *diagnostics) checkField(field value, spaceID func() string) {
 // source eligible for a node that is already explicitly enabled.
 func (a *diagnostics) checkResourceNodes(rules value, spaceID func() string) {
 	configured := map[string][]value{}
-	complete := true
+	complete := rules.firstGap == nil
 	var enabled []value
 	seen := map[string]bool{}
 	for i, rule := range rules.elements {
@@ -327,7 +327,7 @@ func (a *diagnostics) list(v value, k string, nonempty bool) bool {
 	if !a.expect(v, "array", k) {
 		return false
 	}
-	if nonempty && len(v.elements) == 0 {
+	if nonempty && len(v.elements) == 0 && v.firstGap == nil {
 		a.report(v.at, "%s must be nonempty", k)
 		return false
 	}

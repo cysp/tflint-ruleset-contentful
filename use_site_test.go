@@ -194,6 +194,12 @@ module "model" {
 	writeFile(t, path, caller)
 	issues = lint(t, root, `unknown enabledMarks value "futureMark" (at "/2/enabledMarks/0")`)
 	checkSpan(t, issues[0].Range, "main.tf", caller, extra)
+	// An unknown-length base changes output indexes, but the error is
+	// still the third member of the caller's extra argument.
+	optionalBase := replaceOnce(t, caller, strings.Replace(base, "itlaic", "italic", 1), `var.unknown == "on" ? [] : [jsonencode({unique=true})]`)
+	writeFile(t, path, optionalBase)
+	issues = lint(t, root, `unknown enabledMarks value "futureMark" (at "/2/enabledMarks/0")`)
+	checkSpan(t, issues[0].Range, "main.tf", optionalBase, extra)
 	writeFile(t, path, replaceOnce(t, caller, "futureMark", "italic"))
 	lint(t, root)
 

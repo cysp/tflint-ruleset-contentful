@@ -210,6 +210,7 @@ func TestTFLint(t *testing.T) {
 	})
 
 	t.Run("module validation lists", testModuleValidationLists)
+	t.Run("partial sequences", testPartialSequences)
 	t.Run("validation use sites", testValidationUseSites)
 	t.Run("bound and source use sites", testBoundAndSourceUseSites)
 	t.Run("shared local", func(t *testing.T) {
@@ -554,6 +555,7 @@ func (field portalField) terraform() map[string]any {
 
 func testPortal(t *testing.T) {
 	root := fixture(t)
+	writeFile(t, filepath.Join(root, "marks.tf"), `locals { optional_marks = var.mark == "on" ? ["bold"] : [] }`)
 	var sample map[string]portalField
 	if err := json.Unmarshal([]byte(readFile(t, "testdata/portal.json")), &sample); err != nil {
 		t.Fatal(err)
@@ -575,6 +577,7 @@ func testPortal(t *testing.T) {
 		{`${var.serialized}`, ""},
 		{`{"enabledMarks":["futureMark"]}`, `"/enabledMarks/0"`},
 		{`${jsonencode({enabledMarks = [var.mark, "itlaic"]})}`, `unknown enabledMarks value "itlaic"; did you mean "italic"? (at "/enabledMarks/1")`},
+		{`${jsonencode({enabledMarks = concat(local.optional_marks, ["jsonTypo"])})}`, `unknown enabledMarks value "jsonTypo" (at "/enabledMarks")`},
 		{`jsonencode({enabledMarks = ["italic"]})`, "valid JSON"},
 	} {
 		rich["validations"] = []string{tc.value}
