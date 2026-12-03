@@ -144,7 +144,7 @@ func (a *expressionReader) evaluate(e hcl.Expression) cty.Value {
 	if v, d := e.Value(&hcl.EvalContext{}); !d.HasErrors() {
 		return v
 	}
-	if a.scope.dependsOn(e) {
+	if e.Range().Filename == decodedTemplateFile || a.scope.dependsOn(e) {
 		// Source tracing probes intermediate expressions. Only the effective
 		// expression can establish an error in the selected instance.
 		v, _ := a.inScope(e, nil)
@@ -191,6 +191,11 @@ func (a *expressionReader) read(e hcl.Expression, p position) value {
 func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundValue) value {
 	e = unwrapExpression(e)
 	at := origin{Range: e.Range()}
+	if hcljson.IsJSONExpression(e) {
+		if partial, ok := a.readJSONTemplate(e, p, bound); ok {
+			return partial
+		}
+	}
 	if result, ok := a.readReference(e, p, nil, bound); ok {
 		// Iterator references transport a different authored source on each
 		// iteration. Keep its placement when the same reference is reused.
@@ -216,13 +221,7 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 		if arg := jsonEncodeArgument(e); arg != nil {
 			return a.readBound(arg, jsonValue, bound.decoded())
 		}
-		v := a.effective(e, bound)
-		if hcljson.IsJSONExpression(e) && !v.IsMarked() && !v.IsKnown() {
-			if partial, ok := partialJSONEncode(e); ok {
-				return fromValue(partial, at, jsonValue)
-			}
-		}
-		return fromValue(v, at, p)
+		return fromValue(a.effective(e, bound), at, p)
 	}
 	if call := nativeCall(e, "concat"); call != nil {
 		return a.readConcat(call, p, bound)
@@ -302,26 +301,53 @@ func (a *expressionReader) readConcat(call *hclsyntax.FunctionCallExpr, p positi
 	return list
 }
 
-// HCL's JSON ExprCall interprets ordinary strings as static call syntax.
-// In a value position only an interpolation-only template invokes the call.
-// Escaping makes offsets in the decoded template unsuitable as source ranges.
-func partialJSONEncode(e hcl.Expression) (cty.Value, bool) {
+// An interpolation-only JSON template has native HCL semantics. Preserve known
+// siblings inside it with the same reader. Its decoded byte offsets cannot be
+// used to ask the SDK about fragments or to locate a finding in the JSON file.
+const decodedTemplateFile = "<decoded Terraform JSON template>"
+
+func (a *expressionReader) readJSONTemplate(e hcl.Expression, p position, bound boundValue) (value, bool) {
 	raw := literalString(e)
-	expr, d := hclsyntax.ParseTemplate([]byte(raw), e.Range().Filename, hcl.InitialPos)
+	if !strings.HasPrefix(raw, "${") {
+		return value{}, false
+	}
+	expr, d := hclsyntax.ParseTemplate([]byte(raw), decodedTemplateFile, hcl.InitialPos)
 	wrap, ok := expr.(*hclsyntax.TemplateWrapExpr)
 	if d.HasErrors() || !ok {
-		return cty.NilVal, false
+		return value{}, false
 	}
-	arg := jsonEncodeArgument(wrap.Wrapped)
-	if arg == nil {
-		return cty.NilVal, false
+	evaluated := a.effective(e, bound)
+	at := origin{Range: e.Range()}
+	_, marks := evaluated.Unmark()
+	delete(marks, unobservedInput{})
+	if len(marks) > 0 || evaluated.IsWhollyKnown() {
+		return fromValue(evaluated, at, p), true
 	}
-	vars := map[string]cty.Value{}
-	for _, tr := range arg.Variables() {
-		vars[tr.RootName()] = cty.DynamicVal
+	v := a.readBound(wrap.Wrapped, p, func() cty.Value { return evaluated })
+	v.placeTemplate(at)
+	return v, true
+}
+
+func (v *value) placeTemplate(at origin) {
+	if v.at.Filename == decodedTemplateFile {
+		if v.kind == "duplicate JSON member" {
+			at.path += v.at.path
+		}
+		v.at = at
 	}
-	v, d := arg.Value(&hcl.EvalContext{Variables: vars})
-	return v, !d.HasErrors()
+	if v.keyAt.Filename == decodedTemplateFile {
+		v.keyAt = at
+	}
+	if v.use != nil && v.use.Filename == decodedTemplateFile {
+		v.use = &at
+	}
+	for k, child := range v.members {
+		child.placeTemplate(at.child(k))
+		v.members[k] = child
+	}
+	for i := range v.elements {
+		v.elements[i].placeTemplate(at.child(strconv.Itoa(i)))
+	}
 }
 
 func nativeCall(e hcl.Expression, name string) *hclsyntax.FunctionCallExpr {

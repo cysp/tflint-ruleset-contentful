@@ -371,6 +371,52 @@ resource "contentful_content_type" "models" {
 		lint(t, root)
 	})
 
+	t.Run("JSON comprehension with unknown sibling", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf.json")
+		const source = `{"resource":{"contentful_content_type":{"model":{
+  "provider":"cms.editor", "for_each":{"test":"jsonMark"},
+  "space_id":"example","environment_id":"master","content_type_id":"model","name":"Model","description":"","display_field":"body",
+  "fields":"${[for mark in [each.value] : merge(local.rich_field, {validations=[jsonencode({enabledMarks=[var.mark,mark]})]})]}"
+}}}}`
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lint(t, root, `unknown enabledMarks value "jsonMark"`)
+		writeFile(t, path, replaceOnce(t, source, "jsonMark", "italic"))
+		lint(t, root)
+	})
+	t.Run("JSON key with caller-controlled sensitivity", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf.json")
+		source := `{"resource":{"contentful_content_type":{"model":{
+  "provider":"cms.editor","for_each":{"article":"redacted-control"},
+  "space_id":"example","environment_id":"master","content_type_id":"model","name":"Model","description":"","display_field":"body",
+  "fields":[{"id":"body","name":"Body","type":"RichText","localized":false,"required":true,
+             "validations":["${jsonencode({(var.secret)=true,enabledMarks=[each.value]})}"]}]
+}}}}`
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lint(t, root)
+		writeFile(t, filepath.Join(root, "override.tf"), `resource "contentful_content_type" "model" {for_each={article="redacted-control-override"}}`)
+		lint(t, root)
+	})
+
+	t.Run("equivalent repetition preserves host inputs", func(t *testing.T) {
+		root := fixture(t)
+		source := `{"variable":{"guard":{"default":"italic"}},"resource":{"contentful_content_type":{"model":{
+  "provider":"cms.editor","for_each":{"article":"italic"},
+  "space_id":"example","environment_id":"master","content_type_id":"model","name":"Model","description":"","display_field":"body",
+  "fields":[{"id":"body","name":"Body","type":"RichText","localized":false,"required":true,
+  "validations":["${jsonencode({enabledMarks=[each.value == var.guard ? \"jsonMark\" : \"italic\"]})}"]}]
+}}}}`
+		writeFile(t, filepath.Join(root, "models.tf.json"), source)
+		writeFile(t, filepath.Join(root, "override.tf"), `resource "contentful_content_type" "model" {for_each={article="italic"}}`)
+		command(t, root, 0, "terraform", "validate")
+		lint(t, root, `unknown enabledMarks value "jsonMark"`)
+		t.Setenv("TF_VAR_guard", "bold")
+		lint(t, root)
+	})
+
 	t.Run("file template in overridden instances", func(t *testing.T) {
 		root := fixture(t)
 		writeFile(t, filepath.Join(root, "models.tf"), resource(`for_each = {article="templateMark", author="italic"}`, `[local.rich_field]`))

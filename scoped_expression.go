@@ -86,7 +86,7 @@ func (a *expressionReader) scopedContext(e hcl.Expression, nativeRefs bool) (*hc
 }
 
 func (a *expressionReader) inScope(e hcl.Expression, bound boundValue) (cty.Value, hcl.Diagnostics) {
-	ctx, public := a.scopedContext(e, !hcljson.IsJSONExpression(e))
+	ctx, public := a.scopedContext(e, !hcljson.IsJSONExpression(e) && e.Range().Filename != decodedTemplateFile)
 	if ctx == nil {
 		return cty.DynamicVal, nil
 	}
@@ -108,9 +108,9 @@ func (a *expressionReader) inScope(e hcl.Expression, bound boundValue) (cty.Valu
 }
 
 func (a *expressionReader) effective(e hcl.Expression, bound boundValue) cty.Value {
-	if a.scope.dependsOn(e) {
+	if e.Range().Filename == decodedTemplateFile || a.scope.dependsOn(e) {
 		v, diags := a.inScope(e, bound)
-		if diags.HasErrors() && a.err == nil {
+		if diags.HasErrors() && a.err == nil && e.Range().Filename != decodedTemplateFile {
 			a.err = diags
 		}
 		return v
@@ -530,7 +530,7 @@ func (a *expressionReader) projectFor(e *hclsyntax.ForExpr) *forProjection {
 	result := &forProjection{}
 	// The SDK can evaluate the whole comprehension in module scope, including
 	// Terraform functions that have no implementation in the iterator scope.
-	if !outer.dependsOn(e) {
+	if e.Range().Filename != decodedTemplateFile && !outer.dependsOn(e) {
 		result.host = func() cty.Value { return a.moduleValue(e) }
 	}
 	if e.KeyExpr != nil {
