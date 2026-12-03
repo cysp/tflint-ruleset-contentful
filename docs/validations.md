@@ -25,7 +25,9 @@ Boolean, Location and ResourceLink fields have no ordinary validation selector. 
 | `enabledMarks`, `enabledNodeTypes` | RichText | Arrays of recognized names. Empty arrays are valid. |
 | `nodes` | RichText | Object with the per-node forms below. An empty object is valid. |
 
-Bounds use `min` and/or `max`. At least one endpoint must be non-null, with the exception for an unused image axis above. Comparable endpoints must be in order. Messages, choices and content type IDs carry no spelling or existence checks. [Available validations](https://www.contentful.com/help/fields/available-validations/) · [Regex and flag semantics](https://www.contentful.com/help/fields/available-validations/regular-expression/)
+Bounds use `min` and/or `max`. At least one endpoint must be non-null, with the exception for an unused image axis above. The rule checks the order of comparable endpoints within each bounds object. Messages, choices and content type IDs carry no spelling or existence checks. [Available validations](https://www.contentful.com/help/fields/available-validations/) · [Regex and flag semantics](https://www.contentful.com/help/fields/available-validations/regular-expression/)
+
+A required field can pass these checks even when no value satisfies its validations. For example, neither Symbol choice in `["draft", "final"]` meets a separate minimum size of eight. An Integer range from 0.1 to 0.9 has ordered endpoints and contains no integer.
 
 For `dateRange`, the plugin compares two timestamps as instants. Contentful defaults an omitted time zone to UTC. When a calendar year, month or day is involved and both endpoints omit the zone, the plugin reports a reversal only when the periods are disjoint and the minimum is later. For example, a minimum of `2024-02-29` overlaps a maximum of `2024-02`. A minimum of `2024-03-01` exceeds that maximum. The plugin defers ordering when a calendar date is paired with an explicitly zoned timestamp, or when one endpoint is numeric and the other is a string. [CMA date and time format](https://www.contentful.com/developers/docs/references/content-management-api/overview/#date-and-time-format)
 
