@@ -17,7 +17,6 @@ import (
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 	"github.com/zclconf/go-cty/cty/function"
-	"github.com/zclconf/go-cty/cty/function/stdlib"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 )
 
@@ -325,89 +324,6 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 		return list
 	}
 	return a.readEvaluated(e, p, bound)
-}
-
-// concat may convert an element. Trace through its argument only when the
-// element retains its type. Keep its argument range for caller-supplied lists.
-func (a *expressionReader) readConcat(call *hclsyntax.FunctionCallExpr, p position, bound boundValue) value {
-	at := origin{Range: call.Range()}
-	args := make([]cty.Value, len(call.Args))
-	allKnown := true
-	for i, arg := range call.Args {
-		args[i] = a.evaluate(arg)
-		if args[i].IsMarked() {
-			return value{at: at, marked: true}
-		}
-		typ := args[i].Type()
-		if args[i].IsNull() || !typ.IsTupleType() && !typ.IsListType() && typ != cty.DynamicPseudoType {
-			return a.readEvaluated(call, p, bound)
-		}
-		allKnown = allKnown && args[i].IsKnown()
-	}
-	target, err := stdlib.ConcatFunc.ReturnTypeForValues(args)
-	if err != nil {
-		return a.readEvaluated(call, p, bound)
-	}
-	if !allKnown {
-		host := a.effective(call, bound)
-		if host.IsKnown() || host.IsMarked() {
-			return fromValue(host, at, p)
-		}
-	}
-	list := value{kind: "array", at: at}
-	hasTuple, unresolvedType := false, false
-	for i, arg := range args {
-		source := origin{Range: call.Args[i].Range()}
-		var binding boundValue
-		if list.firstGap == nil && arg.IsKnown() {
-			start := len(list.elements)
-			binding = bound.slice(start, start+arg.LengthInt())
-		}
-		input := a.readBound(call.Args[i], p, binding)
-		if input.marked {
-			return value{at: at, marked: true}
-		}
-		typ := arg.Type()
-		hasTuple = hasTuple || typ.IsTupleType() || typ == cty.DynamicPseudoType && input.tuple
-		unresolvedType = unresolvedType || typ.HasDynamicTypes() && !arg.IsWhollyKnown()
-		converted := arg
-		if target.IsListType() {
-			converted, err = convert.Convert(arg, target)
-			if err != nil {
-				return a.readEvaluated(call, p, bound)
-			}
-		}
-		sameMembers := !arg.IsKnown() || input.firstGap == nil && len(input.elements) == arg.LengthInt()
-		if input.kind == "array" && converted.Type().Equals(typ) && sameMembers {
-			list.appendSequence(input)
-			continue
-		}
-		if !converted.IsKnown() {
-			// A tuple's arity belongs to its type. Its unknown members
-			// still occupy fixed positions in every successful concat.
-			if converted.Type().IsTupleType() {
-				for j := range converted.Type().TupleElementTypes() {
-					list.elements = append(list.elements, value{at: source.child(strconv.Itoa(j))})
-				}
-			} else {
-				list.addGap(len(list.elements))
-			}
-			continue
-		}
-		j := 0
-		for it := converted.ElementIterator(); it.Next(); {
-			_, element := it.Element()
-			list.elements = append(list.elements, fromValue(element, source.child(strconv.Itoa(j)), p.element()))
-			j++
-		}
-	}
-	// A future binding for list(any) can change the common element type.
-	// A tuple operand, including a filtered tuple, rules out that conversion.
-	if unresolvedType && !hasTuple {
-		return value{at: at}
-	}
-	list.tuple = !target.IsListType()
-	return list
 }
 
 // An interpolation-only JSON template has native HCL semantics. Preserve known
