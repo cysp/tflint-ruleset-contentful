@@ -10,7 +10,53 @@ import (
 	"testing"
 )
 
+func testManagedResourceInputs(t *testing.T) {
+	root := fixture(t)
+	main := filepath.Join(root, "main.tf")
+	article := replaceOnce(t, readFile(t, main), "size = { min = 1 }", "size = terraform_data.settings.input.bounds")
+	const preview = `locals {
+  settings = { enabled = false, bounds = { min = 500, max = 100 } }
+}
+resource "terraform_data" "settings" {
+  input = local.settings
+  lifecycle { ignore_changes = [input] }
+}
+resource "contentful_content_type" "preview" {
+  provider        = cms.editor
+  count           = terraform_data.settings.input.enabled ? 1 : 0
+  space_id        = "example"
+  environment_id  = "master"
+  content_type_id = "preview"
+  name            = "Preview"
+  description     = ""
+  display_field   = "body"
+  fields = [merge(local.rich_field, {
+    validations = [jsonencode({enabledMarks = ["previewMark"]})]
+  })]
+}
+`
+	check := func(articleSource, previewSource string, want map[string]string) {
+		t.Helper()
+		writeFile(t, main, articleSource)
+		writeFile(t, filepath.Join(root, "preview.tf"), previewSource)
+		lintSpans(t, root, "preview.tf", previewSource, want)
+	}
+
+	const boundsError = "size.max must be at least min"
+	const markError = `unknown enabledMarks value "previewMark"`
+	localBounds := replaceOnce(t, article, "terraform_data.settings.input.bounds", "local.settings.bounds")
+	localCount := replaceOnce(t, preview, "terraform_data.settings.input.enabled", "local.settings.enabled")
+
+	check(article, preview, map[string]string{markError: `"previewMark"`})
+	command(t, root, 0, "terraform", "validate")
+	check(localBounds, preview, map[string]string{boundsError: "100", markError: `"previewMark"`})
+	check(article, localCount, nil)
+	check(localBounds, localCount, map[string]string{boundsError: "100"})
+	check(localBounds, replaceOnce(t, localCount, "max = 100", "max = 500"), nil)
+}
+
 func testInstanceExpressions(t *testing.T) {
+	t.Run("managed resource inputs", testManagedResourceInputs)
 	t.Run("module input supplies repeated fields", testRepeatedModuleInput)
 	resource := func(meta, fields string) string {
 		return `
