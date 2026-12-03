@@ -32,13 +32,11 @@ func (*validationRule) Severity() tflint.Severity { return tflint.ERROR }
 
 func (r *validationRule) Check(runner tflint.Runner) error {
 	opts := &tflint.GetModuleContentOption{ExpandMode: tflint.ExpandModeNone}
-	resources, err := runner.GetResourceContent(resourceName, &hclext.BodySchema{Attributes: []hclext.AttributeSchema{
-		{Name: "provider"}, {Name: "count"}, {Name: "for_each"}, {Name: "space_id"}, {Name: "fields"},
-	}}, opts)
+	resources, err := runner.GetResourceContent(resourceName, &hclext.BodySchema{}, opts)
 	if err != nil || len(resources.Blocks) == 0 {
 		return err
 	}
-	requirements, err := providerRequirements(runner)
+	sources, err := readModuleSources(runner)
 	if err != nil {
 		return err
 	}
@@ -56,17 +54,18 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 	}
 	var findings diagnostics
 	for _, block := range resources.Blocks {
-		name := resourceProvider(block.Body.Attributes["provider"])
-		fields := block.Body.Attributes["fields"]
-		if fields == nil || !reader.usesContentful(requirements[name]) {
+		resource := sources.resources[block.Labels[1]]
+		name := resourceProvider(resource["provider"])
+		fields := resource["fields"]
+		if fields == nil || !reader.usesContentful(sources.requirements[name]) {
 			continue
 		}
-		if hasNoInstances(runner, block.Body.Attributes) {
+		if hasNoInstances(runner, resource) {
 			continue
 		}
 		list := reader.read(fields.Expr, fieldList)
 		spaceID := sync.OnceValue(func() string {
-			if attr := block.Body.Attributes["space_id"]; attr != nil {
+			if attr := resource["space_id"]; attr != nil {
 				return reader.read(attr.Expr, jsonValue).str
 			}
 			return ""
@@ -117,38 +116,86 @@ func hasNoInstances(runner tflint.Runner, attrs hclext.Attributes) bool {
 	return false
 }
 
-// Terraform replaces each local provider declaration independently, processing
-// overrides last in lexical order. TFLint's merged module content misses a
-// required_providers block introduced in an override with no primary block.
-func providerRequirements(runner tflint.Runner) (hclext.Attributes, error) {
+type moduleSources struct {
+	requirements hclext.Attributes
+	resources    map[string]hclext.Attributes
+}
+
+func providerArgumentSchema(attrs []hclext.AttributeSchema) *hclext.BodySchema {
+	return &hclext.BodySchema{
+		Attributes: attrs,
+		Blocks:     []hclext.BlockSchema{{Type: "_", Body: &hclext.BodySchema{Attributes: attrs}}},
+	}
+}
+
+// Terraform merges provider requirements and provider arguments individually.
+// It unwraps each resource's _ block before merging override files, whereas
+// TFLint replaces nested blocks of the same type during its merge.
+func readModuleSources(runner tflint.Runner) (moduleSources, error) {
+	sources := moduleSources{requirements: hclext.Attributes{}, resources: map[string]hclext.Attributes{}}
 	files, err := runner.GetFiles()
 	if err != nil {
-		return nil, err
+		return sources, err
 	}
-	schema := &hclext.BodySchema{Blocks: []hclext.BlockSchema{
-		{Type: "terraform", Body: &hclext.BodySchema{Blocks: []hclext.BlockSchema{
-			{Type: "required_providers", Body: &hclext.BodySchema{Mode: hclext.SchemaJustAttributesMode}},
-		}}},
-	}}
-	primary, overrides := hclext.Attributes{}, hclext.Attributes{}
+	var primary, overrides []string
 	for _, path := range slices.Sorted(maps.Keys(files)) {
-		content, diags := hclext.PartialContent(files[path].Body, schema)
-		if diags.HasErrors() {
-			return nil, diags
+		if isOverrideFile(path) {
+			overrides = append(overrides, path)
+		} else {
+			primary = append(primary, path)
 		}
-		dest := primary
-		base := strings.TrimSuffix(filepath.Base(path), ".json")
-		if base == "override.tf" || strings.HasSuffix(base, "_override.tf") {
-			dest = overrides
+	}
+	headers := &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
+		{Type: "terraform"}, {Type: "resource", LabelNames: []string{"type", "name"}},
+	}}
+	requirements := &hclext.BodySchema{Blocks: []hclext.BlockSchema{
+		{Type: "required_providers", Body: &hclext.BodySchema{Mode: hclext.SchemaJustAttributesMode}},
+	}}
+	args := providerArgumentSchema([]hclext.AttributeSchema{{Name: "space_id"}, {Name: "fields"}})
+	args.Attributes = slices.Concat(args.Attributes, []hclext.AttributeSchema{{Name: "provider"}, {Name: "count"}, {Name: "for_each"}})
+	for _, path := range append(primary, overrides...) {
+		content, _, diags := files[path].Body.PartialContent(headers)
+		if diags.HasErrors() {
+			return sources, diags
 		}
 		for _, block := range content.Blocks {
-			for _, required := range block.Body.Blocks {
-				maps.Copy(dest, required.Body.Attributes)
+			switch block.Type {
+			case "terraform":
+				required, diags := hclext.PartialContent(block.Body, requirements)
+				if diags.HasErrors() {
+					return sources, diags
+				}
+				for _, r := range required.Blocks {
+					maps.Copy(sources.requirements, r.Body.Attributes)
+				}
+			case "resource":
+				if block.Labels[0] != resourceName {
+					continue
+				}
+				body, diags := hclext.PartialContent(block.Body, args)
+				if diags.HasErrors() {
+					return sources, diags
+				}
+				for _, escaped := range body.Blocks {
+					maps.Copy(body.Attributes, escaped.Body.Attributes)
+				}
+				name := block.Labels[1]
+				if isOverrideFile(path) {
+					if r, ok := sources.resources[name]; ok {
+						maps.Copy(r, body.Attributes)
+					}
+				} else {
+					sources.resources[name] = body.Attributes
+				}
 			}
 		}
 	}
-	maps.Copy(primary, overrides)
-	return primary, nil
+	return sources, nil
+}
+
+func isOverrideFile(path string) bool {
+	base := strings.TrimSuffix(filepath.Base(path), ".json")
+	return base == "override.tf" || strings.HasSuffix(base, "_override.tf")
 }
 
 func (a *expressionReader) usesContentful(requirement *hclext.Attribute) bool {
