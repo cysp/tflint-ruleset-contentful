@@ -43,7 +43,11 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 	if err != nil {
 		return err
 	}
-	reader := expressionReader{runner: runner, locals: map[string]hcl.Expression{}}
+	path, err := runner.GetModulePath()
+	if err != nil {
+		return err
+	}
+	reader := expressionReader{runner: runner, childModule: !path.IsRoot(), locals: map[string]hcl.Expression{}}
 	for _, block := range module.Blocks {
 		for name, attr := range block.Body.Attributes {
 			reader.locals[name] = attr.Expr
@@ -86,7 +90,7 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 		return reader.err
 	}
 	for _, issue := range findings {
-		if err := runner.EmitIssue(r, issue.description(), issue.at.Range); err != nil {
+		if err := runner.EmitIssue(r, issue.message, issue.at); err != nil {
 			return err
 		}
 	}

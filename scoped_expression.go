@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -116,6 +117,81 @@ func (a *expressionReader) effective(e hcl.Expression, bound boundValue) cty.Val
 		return v
 	}
 	return a.evaluate(e)
+}
+
+func (a *expressionReader) readEvaluated(e hcl.Expression, p position, bound boundValue) value {
+	at := origin{Range: e.Range()}
+	if a.childModule && at.Filename != decodedTemplateFile && !hcljson.IsJSONExpression(e) && a.scope.usesComprehensionIterator(e) {
+		input := e
+		if c, ok := e.(*hclsyntax.ConditionalExpr); ok {
+			if branch := a.branch(c); branch != nil {
+				input = branch
+			}
+		}
+		at.inputs = a.inputRanges(input)
+	}
+	return fromValue(a.effective(e, bound), at, p)
+}
+
+// TFLint parses the reported range independently to find caller arguments.
+// A free iterator name is invalid outside its comprehension.
+func (scope iterationScope) usesComprehensionIterator(e hcl.Expression) bool {
+	if len(scope) > 0 {
+		for _, ref := range e.Variables() {
+			b := scope[ref.RootName()]
+			if b.source != nil && !b.resourceEach {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (a *expressionReader) inputRanges(e hcl.Expression) []hcl.Range {
+	inputs := map[string]hcl.Range{}
+	a.collectInputs(a.scope, e, inputs)
+	ranges := make([]hcl.Range, 0, len(inputs))
+	for _, r := range inputs {
+		ranges = append(ranges, r)
+	}
+	slices.SortFunc(ranges, func(i, j hcl.Range) int {
+		return cmp.Or(cmp.Compare(i.Filename, j.Filename), cmp.Compare(i.Start.Byte, j.Start.Byte))
+	})
+	return ranges
+}
+
+func (a *expressionReader) collectInputs(scope iterationScope, e hcl.Expression, inputs map[string]hcl.Range) {
+	if e.Range().Filename == decodedTemplateFile || hcljson.IsJSONExpression(e) {
+		return
+	}
+	for _, ref := range e.Variables() {
+		if b, ok := scope[ref.RootName()]; ok {
+			if b.source != nil {
+				a.collectInputs(b.outer, b.source, inputs)
+			}
+			continue
+		}
+		// A direct local alias retains the input's addressable SDK range.
+		seen := map[string]bool{}
+		for len(ref) >= 2 {
+			attr, ok := ref[1].(hcl.TraverseAttr)
+			if !ok {
+				break
+			}
+			if ref.RootName() == "var" {
+				if _, found := inputs[attr.Name]; !found {
+					inputs[attr.Name] = ref[:2].SourceRange()
+				}
+				break
+			}
+			source := a.locals[attr.Name]
+			if ref.RootName() != "local" || seen[attr.Name] || source == nil || hcljson.IsJSONExpression(source) {
+				break
+			}
+			seen[attr.Name] = true
+			ref, _ = hcl.AbsTraversalForExpr(unwrapExpression(source))
+		}
+	}
 }
 
 func (a *expressionReader) readReference(e hcl.Expression, p position, keys []sourceStep, bound boundValue) (value, bool) {
@@ -485,14 +561,21 @@ func (a *expressionReader) readMerge(call *hclsyntax.FunctionCallExpr, p positio
 	return obj
 }
 
-func (a *expressionReader) selectedBranch(e *hclsyntax.ConditionalExpr, bound boundValue) hcl.Expression {
+func (a *expressionReader) branch(e *hclsyntax.ConditionalExpr) hcl.Expression {
 	test, err := convert.Convert(a.evaluate(e.Condition), cty.Bool)
 	if err != nil || test.IsMarked() || !test.IsKnown() || test.IsNull() {
 		return nil
 	}
-	branch := e.FalseResult
 	if test.True() {
-		branch = e.TrueResult
+		return e.TrueResult
+	}
+	return e.FalseResult
+}
+
+func (a *expressionReader) selectedBranch(e *hclsyntax.ConditionalExpr, bound boundValue) hcl.Expression {
+	branch := a.branch(e)
+	if branch == nil {
+		return nil
 	}
 	// HCL may convert the selected value when unifying the arms.
 	result := a.effective(e, bound)

@@ -25,7 +25,8 @@ import (
 // only available HCL range is the expression supplying the entire value.
 type origin struct {
 	hcl.Range
-	path string
+	path   string
+	inputs []hcl.Range // child-module argument references for a computed value
 }
 
 var escapePointerToken = strings.NewReplacer("~", "~0", "/", "~1")
@@ -91,6 +92,7 @@ type expressionReader struct {
 	conversions   map[*hclsyntax.FunctionCallExpr]*collectionConversion
 	projections   map[*hclsyntax.ForExpr]*forProjection
 	runner        tflint.Runner
+	childModule   bool
 	scope         iterationScope
 	funcs         map[string]function.Function
 	root          string
@@ -221,7 +223,7 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 		if arg := jsonEncodeArgument(e); arg != nil {
 			return a.readBound(arg, jsonValue, bound.decoded())
 		}
-		return fromValue(a.effective(e, bound), at, p)
+		return a.readEvaluated(e, p, bound)
 	}
 	if call := nativeCall(e, "concat"); call != nil {
 		return a.readConcat(call, p, bound)
@@ -258,7 +260,7 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 		}
 		return list
 	}
-	return fromValue(a.effective(e, bound), at, p)
+	return a.readEvaluated(e, p, bound)
 }
 
 // concat may convert an element. Trace through its argument only when the
