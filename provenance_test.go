@@ -47,6 +47,8 @@ func testCollectionSources(t *testing.T, resource func(string, string) string) {
 	for _, tc := range []struct{ name, keys, meta, fields, first, second string }{
 		{"map keys", "{\n ix = true # first\n mx = true # second\n}", "local.keys", flags, "ix", "mx"},
 		{"comprehension keys", "{\n ix = true # first\n mx = true # second\n}", "{for k, v in local.keys : k => v}", flags, "ix", "mx"},
+		{"set members", "[\n \"ix\", # first\n \"mx\", # second\n]", "toset(local.keys)", strings.ReplaceAll(flags, "each.key", "each.value"), `"ix"`, `"mx"`},
+		{"mixed set members", "[42, \"42\",\n \"ix\", # first\n \"mx\", # second\n]", "toset(local.keys)", strings.ReplaceAll(flags, "each.key", `each.key == "42" ? "i" : each.key`), `"ix"`, `"mx"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := fixture(t)
@@ -61,6 +63,45 @@ func testCollectionSources(t *testing.T, resource func(string, string) string) {
 			writeFile(t, path, source)
 			checkUseSiteFindings(t, root, "models.tf", source, map[string]useSiteFinding{"second": {flagMessage, tc.second}})
 			writeFile(t, path, replaceOnce(t, source, "mx", "m"))
+			lint(t, root)
+		})
+	}
+
+	t.Run("coalesced set members", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		const set = `toset([false, "false"])`
+		source := resource("for_each = "+set, `[merge(local.rich_field, {
+			validations=[jsonencode({enabledMarks=[each.key]})]
+		})]`)
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		const bad = `unknown enabledMarks value "false"`
+		for _, issue := range lint(t, root, bad) {
+			checkSpan(t, issue.Range, "models.tf", source, set)
+		}
+		source = replaceOnce(t, source, `"false"`, `"italic"`)
+		writeFile(t, path, source)
+		lint(t, root, bad)
+		writeFile(t, path, replaceOnce(t, source, "[false,", `["italic",`))
+		lint(t, root)
+	})
+
+	for _, tc := range []struct{ name, collection, fields string }{
+		{"map conversion", "tomap(local.models)", "each.value"},
+		{"list conversion", "local.models", "tolist(each.value)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fixture(t)
+			path := filepath.Join(root, "models.tf")
+			source := `locals { models = {article = [merge(local.rich_field, {
+				validations = [jsonencode({enabledMarks = [var.mark, "conversionTypo"]})]
+			})]} }
+` + resource("for_each = "+tc.collection, tc.fields)
+			writeFile(t, path, source)
+			command(t, root, 0, "terraform", "validate")
+			lintSpans(t, root, "models.tf", source, map[string]string{`unknown enabledMarks value "conversionTypo"`: `"conversionTypo"`})
+			writeFile(t, path, replaceOnce(t, source, "conversionTypo", "italic"))
 			lint(t, root)
 		})
 	}
@@ -136,6 +177,72 @@ variable "defaults" {}
 		command(t, root, 0, "terraform", "validate")
 		lint(t, root, `unknown enabledMarks value "opaqueTypo"`)
 		writeFile(t, path, replaceOnce(t, source, "opaqueTypo", "italic"))
+		lint(t, root)
+	})
+
+	for _, tc := range []struct{ name, expression string }{
+		{"mixed map selection", "tomap({use = RULE, other = 42}).use"},
+		{"mixed list selection", "tolist([42, RULE])[1]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fixture(t)
+			path := filepath.Join(root, "models.tf")
+			encoded := strings.Replace(tc.expression, "RULE", `jsonencode({enabledMarks = [var.mark, "mixedTypo"]})`, 1)
+			source := resource("", `[merge(local.rich_field, {validations = [`+encoded+`]})]`)
+			writeFile(t, path, source)
+			command(t, root, 0, "terraform", "validate")
+			lintSpans(t, root, "models.tf", source, map[string]string{`unknown enabledMarks value "mixedTypo"`: `"mixedTypo"`})
+			writeFile(t, path, replaceOnce(t, source, "mixedTypo", "italic"))
+			lint(t, root)
+		})
+	}
+	t.Run("converted list member changes type", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		source := resource("", `[merge(local.rich_field, {validations=[jsonencode({
+			enabledMarks = tolist([false, var.mark, "mixedTypo"])
+		})]})]`)
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		const typo = `unknown enabledMarks value "mixedTypo"`
+		const coerced = `unknown enabledMarks value "false"`
+		for _, issue := range lint(t, root, typo, coerced) {
+			if strings.Contains(issue.Message, typo) {
+				checkSpan(t, issue.Range, "models.tf", source, `"mixedTypo"`)
+			}
+		}
+		source = replaceOnce(t, source, "mixedTypo", "italic")
+		writeFile(t, path, source)
+		lint(t, root, coerced)
+		writeFile(t, path, replaceOnce(t, source, "[false,", `["bold",`))
+		lint(t, root)
+	})
+
+	t.Run("converted map member changes type", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		source := resource("", `[merge(local.rich_field, {type="Symbol", validations=[jsonencode({
+			regexp = tomap({pattern = false, flags = "ix"})
+		})]})]`)
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lintSpans(t, root, "models.tf", source, map[string]string{flagMessage: `"ix"`})
+		writeFile(t, path, replaceOnce(t, source, `"ix"`, `"im"`))
+		lint(t, root)
+	})
+
+	t.Run("conversion preserves protection and splat order", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		source := resource("", `[merge(local.rich_field,{validations=[jsonencode({enabledMarks=tolist([
+			{mark = sensitive("redacted-control")},
+			{mark = var.mark},
+			{mark = "splatTypo"},
+		][*].mark)})]})]`)
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lint(t, root, `unknown enabledMarks value "splatTypo"`)
+		writeFile(t, path, replaceOnce(t, source, "splatTypo", "italic"))
 		lint(t, root)
 	})
 

@@ -88,6 +88,7 @@ func (v value) placedElement(i int) value {
 
 type expressionReader struct {
 	objectSources map[hcl.Expression]map[string]hcl.KeyValuePair
+	conversions   map[*hclsyntax.FunctionCallExpr]*collectionConversion
 	projections   map[*hclsyntax.ForExpr]*forProjection
 	runner        tflint.Runner
 	scope         iterationScope
