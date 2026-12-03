@@ -43,13 +43,16 @@ func (o origin) child(key string) origin {
 // after the first gap still exist, but their output indexes are unknown.
 type sequenceShape struct {
 	firstGap *int
+	lastGap  int  // definite elements at and after this offset form a fixed suffix
 	tuple    bool // the authored result is a tuple even when cty cannot type it yet
+	set      bool // iterable but unavailable to Terraform's positional operators
 }
 
 func (s *sequenceShape) addGap(i int) {
 	if s.firstGap == nil {
 		s.firstGap = new(i)
 	}
+	s.lastGap = i
 }
 
 func (s sequenceShape) fixedIndex(i int) bool {
@@ -125,6 +128,7 @@ func (v value) placedElement(i int) value {
 func (v *value) appendSequence(part value) {
 	if part.firstGap != nil {
 		v.addGap(len(v.elements) + *part.firstGap)
+		v.lastGap = len(v.elements) + part.lastGap
 	}
 	for i := range part.elements {
 		v.elements = append(v.elements, part.placedElement(i))
@@ -132,6 +136,7 @@ func (v *value) appendSequence(part value) {
 }
 
 type expressionReader struct {
+	sequences     map[sequenceProjection]value
 	objectSources map[hcl.Expression]map[string]hcl.KeyValuePair
 	conversions   map[*hclsyntax.FunctionCallExpr]*collectionConversion
 	projections   map[*hclsyntax.ForExpr]*forProjection
@@ -146,10 +151,15 @@ type expressionReader struct {
 	err           error
 }
 
-type position int
+type position interface {
+	element() position
+	member(string) position
+}
+
+type schemaPosition int
 
 const (
-	jsonValue position = iota
+	jsonValue schemaPosition = iota
 	fieldList
 	fieldObject
 	validationList
@@ -158,7 +168,7 @@ const (
 	spaceIDAttribute
 )
 
-func (p position) element() position {
+func (p schemaPosition) element() position {
 	switch p {
 	case fieldList:
 		return fieldObject
@@ -169,7 +179,7 @@ func (p position) element() position {
 	}
 }
 
-func (p position) member(key string) position {
+func (p schemaPosition) member(key string) position {
 	if p == fieldObject {
 		switch key {
 		case "type", "link_type":
@@ -270,8 +280,8 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 		}
 		return a.readEvaluated(e, p, bound)
 	}
-	if call := nativeCall(e, "concat"); call != nil {
-		return a.readConcat(call, p, bound)
+	if result, ok := a.readSequenceCall(e, p, bound); ok {
+		return result
 	}
 	if pairs, d := hcl.ExprMap(e); !d.HasErrors() {
 		keys := a.unmarkedKeys(pairs)
@@ -364,7 +374,15 @@ func (a *expressionReader) readConcat(call *hclsyntax.FunctionCallExpr, p positi
 			continue
 		}
 		if !converted.IsKnown() {
-			list.addGap(len(list.elements))
+			// A tuple's arity belongs to its type. Its unknown members
+			// still occupy fixed positions in every successful concat.
+			if converted.Type().IsTupleType() {
+				for j := range converted.Type().TupleElementTypes() {
+					list.elements = append(list.elements, value{at: source.child(strconv.Itoa(j))})
+				}
+			} else {
+				list.addGap(len(list.elements))
+			}
 			continue
 		}
 		j := 0
@@ -546,12 +564,17 @@ func (a *expressionReader) selectExpression(e hcl.Expression, step sourceStep) (
 }
 
 func sequenceIndex(key cty.Value, length int) (int, bool) {
+	i, ok := integerIndex(key)
+	return i, ok && i >= 0 && i < length
+}
+
+func integerIndex(key cty.Value) (int, bool) {
 	number, err := convert.Convert(key, cty.Number)
 	if err != nil || number.IsMarked() || number.IsNull() || !number.IsKnown() {
 		return 0, false
 	}
 	i, acc := number.AsBigFloat().Int64()
-	return int(i), acc == big.Exact && i >= 0 && i < int64(length)
+	return int(i), acc == big.Exact && int64(int(i)) == i
 }
 
 func fromValue(v cty.Value, at origin, p position) value {
@@ -613,6 +636,7 @@ func fromValue(v cty.Value, at origin, p position) value {
 		}
 	case ty.IsTupleType() || ty.IsListType() || ty.IsSetType():
 		n.kind = "array"
+		n.set = ty.IsSetType()
 		for it := v.ElementIterator(); it.Next(); {
 			_, child := it.Element()
 			el := fromValue(child, at.child(strconv.Itoa(len(n.elements))), p.element())

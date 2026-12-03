@@ -46,6 +46,8 @@ In native HCL, the rule can trace a selected member through locals, indexes, com
 
 In `concat(var.optional_rules, [local.required_rule])`, the required rule is present even when the length of the optional list is unknown. The ruleset can report a mistake at its source. In a tuple comprehension over a known collection, it also checks rows whose filter is known to be true. An optional prefix can leave a later rule's output index unknown.
 
+Indexing and slicing can still identify a rule before the first optional segment. For example, `concat([local.rule], var.optional_rules)[0]` and `slice(concat([local.rule], var.optional_rules), 0, 1)` both select `local.rule`. At the other end, `element(concat(var.optional_rules, [local.rule]), -1)` always selects the last rule. Index `[0]` on that same sequence depends on the optional prefix.
+
 Terraform JSON interpolation-only templates use the same field and item checks. For example, `${jsonencode({enabledMarks = [var.mark, "itlaic"]})}` reports the literal typo even if `var.mark` is unknown. A finding inside an escaped template points to its JSON string and includes a path to the error. For partial template evaluation the SDK cannot separately evaluate a variable reference inside that string. A CLI or module input that only occurs there can remain unknown.
 
 TFLint supplies evaluated instance attributes for computed expressions. For overridden resources and attributes containing sensitive or ephemeral values, the rule follows the effective authored expression. It can evaluate HCL operators, cty functions and file templates in that scope. A Terraform function unavailable in that scope can leave its result unknown. An unresolved function inside `try` or `can` does not establish that its argument failed.
