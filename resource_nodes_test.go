@@ -43,6 +43,25 @@ func testResourceNodeSources(t *testing.T) {
 		writeFile(t, main, strings.ReplaceAll(config, local, local+"2"))
 		lint(t, root)
 	})
+	t.Run("provider converts the owning space ID to string", func(t *testing.T) {
+		for _, tc := range []struct{ expr, id string }{
+			{"123", "123"},
+			{"true", "true"},
+			{`[for i, id in [123, 456] : id if i == 0 || var.key == "include"][0]`, "123"},
+		} {
+			t.Run(tc.expr, func(t *testing.T) {
+				source := replaceOnce(t, config, `space_id        = "example"`, "space_id        = "+tc.expr)
+				same := strings.ReplaceAll(source, local, "crn:contentful:::content:spaces/"+tc.id)
+				writeFile(t, main, same)
+				command(t, root, 0, "terraform", "validate")
+				for _, finding := range lint(t, root, want...) {
+					checkSpan(t, finding.Range, "main.tf", same, "local.rich_field")
+				}
+				writeFile(t, main, source)
+				lint(t, root)
+			})
+		}
+	})
 	t.Run("unknown and disabled", func(t *testing.T) {
 		for _, control := range []string{
 			replaceOnce(t, config, enabled, "[]"),
