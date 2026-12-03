@@ -2,7 +2,6 @@ package main
 
 import (
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -10,10 +9,8 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	tfaddr "github.com/hashicorp/terraform-registry-address"
 	"github.com/terraform-linters/tflint-plugin-sdk/hclext"
-	tfmarks "github.com/terraform-linters/tflint-plugin-sdk/terraform/lang/marks"
 	"github.com/terraform-linters/tflint-plugin-sdk/tflint"
 	"github.com/zclconf/go-cty/cty"
-	"github.com/zclconf/go-cty/cty/convert"
 )
 
 const (
@@ -52,39 +49,43 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 			reader.locals[name] = attr.Expr
 		}
 	}
+	bindings := expandedAttributes{reader: &reader}
 	var findings diagnostics
+	seen := map[issue]bool{}
 	for _, block := range resources.Blocks {
 		resource := sources.resources[block.Labels[1]]
-		name := resourceProvider(resource["provider"])
-		fields := resource["fields"]
+		name := resourceProvider(resource.effective["provider"])
+		fields := resource.effective["fields"]
 		if fields == nil || !reader.usesContentful(sources.requirements[name]) {
 			continue
 		}
-		if hasNoInstances(runner, resource) {
-			continue
-		}
-		list := reader.read(fields.Expr, fieldList)
-		spaceID := sync.OnceValue(func() string {
-			if attr := resource["space_id"]; attr != nil {
-				return reader.read(attr.Expr, jsonValue).str
+		space := resource.effective["space_id"]
+		for instance := range reader.instances(resource.effective, fields, space) {
+			reader.scope = instance.scope
+			list := reader.readBound(fields.Expr, fieldList, bindings.attribute(resource, fields, instance.index))
+			spaceID := sync.OnceValue(func() string {
+				if space == nil {
+					return ""
+				}
+				return reader.readBound(space.Expr, jsonValue, bindings.attribute(resource, space, instance.index)).str
+			})
+			var instanceFindings diagnostics
+			for i := range list.elements {
+				instanceFindings.checkField(list.placedElement(i), spaceID)
 			}
-			return ""
-		})
-		for i := range list.elements {
-			findings.checkField(list.placedElement(i), spaceID)
+			for _, finding := range instanceFindings {
+				if !seen[finding] {
+					seen[finding] = true
+					findings = append(findings, finding)
+				}
+			}
 		}
+		reader.scope = nil
 	}
 	if reader.err != nil {
 		return reader.err
 	}
-	// Multiple fields can reference the same local. Emit a given finding once
-	// at its authored location, retaining distinct context errors there.
-	emitted := map[issue]bool{}
 	for _, issue := range findings {
-		if emitted[issue] {
-			continue
-		}
-		emitted[issue] = true
 		if err := runner.EmitIssue(r, issue.description(), issue.at.Range); err != nil {
 			return err
 		}
@@ -92,33 +93,14 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 	return nil
 }
 
-// Inspect authored expressions for an unknown instance count. Only a known
-// zero or a known empty for_each collection makes the whole body unreachable.
-func hasNoInstances(runner tflint.Runner, attrs hclext.Attributes) bool {
-	if count := attrs["count"]; count != nil {
-		var v cty.Value
-		if err := runner.EvaluateExpr(count.Expr, &v, nil); err != nil {
-			return false
-		}
-		// Terraform accepts sensitive counts and converts numeric strings. An
-		// ephemeral count cannot determine persistent resource instances.
-		n, err := convert.Convert(v, cty.Number)
-		return err == nil && (n.RawEquals(cty.Zero) || n.RawEquals(cty.Zero.Mark(tfmarks.Sensitive)))
-	}
-	if each := attrs["for_each"]; each != nil {
-		var v cty.Value
-		if err := runner.EvaluateExpr(each.Expr, &v, nil); err != nil || v.IsMarked() || !v.IsKnown() || v.IsNull() {
-			return false
-		}
-		ty := v.Type()
-		return (ty.IsMapType() || ty.IsObjectType() || ty.IsSetType()) && v.LengthInt() == 0
-	}
-	return false
+type resourceSource struct {
+	primary   hclext.Attributes
+	effective hclext.Attributes
 }
 
 type moduleSources struct {
 	requirements hclext.Attributes
-	resources    map[string]hclext.Attributes
+	resources    map[string]resourceSource
 }
 
 func providerArgumentSchema(attrs []hclext.AttributeSchema) *hclext.BodySchema {
@@ -132,7 +114,7 @@ func providerArgumentSchema(attrs []hclext.AttributeSchema) *hclext.BodySchema {
 // It unwraps each resource's _ block before merging override files, whereas
 // TFLint replaces nested blocks of the same type during its merge.
 func readModuleSources(runner tflint.Runner) (moduleSources, error) {
-	sources := moduleSources{requirements: hclext.Attributes{}, resources: map[string]hclext.Attributes{}}
+	sources := moduleSources{requirements: hclext.Attributes{}, resources: map[string]resourceSource{}}
 	files, err := runner.GetFiles()
 	if err != nil {
 		return sources, err
@@ -182,20 +164,15 @@ func readModuleSources(runner tflint.Runner) (moduleSources, error) {
 				name := block.Labels[1]
 				if isOverrideFile(path) {
 					if r, ok := sources.resources[name]; ok {
-						maps.Copy(r, body.Attributes)
+						maps.Copy(r.effective, body.Attributes)
 					}
 				} else {
-					sources.resources[name] = body.Attributes
+					sources.resources[name] = resourceSource{primary: body.Attributes, effective: maps.Clone(body.Attributes)}
 				}
 			}
 		}
 	}
 	return sources, nil
-}
-
-func isOverrideFile(path string) bool {
-	base := strings.TrimSuffix(filepath.Base(path), ".json")
-	return base == "override.tf" || strings.HasSuffix(base, "_override.tf")
 }
 
 func (a *expressionReader) usesContentful(requirement *hclext.Attribute) bool {

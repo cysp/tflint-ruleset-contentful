@@ -40,9 +40,11 @@ In native Terraform syntax, `jsonencode(value)` preserves known siblings of unkn
 
 In `.tf.json`, fully evaluated strings are checked normally. If `var.mark` is unknown, `${jsonencode({enabledMarks = [var.mark, "itlaic"]})}` still reports the literal typo. In that partial check all variable references are treated as unknown, so replacing `"itlaic"` with `var.known_mark` defers that finding even if its default is `"itlaic"`. An additional function call such as `message = upper("hello")`, an indirect local containing the encoded string, or sensitivity on the resulting string can defer inspection of the whole value.
 
-The rule skips resources with a known zero `count` or empty `for_each`. Otherwise it checks the authored body once, even when the instance count is unknown. Expressions such as `fields = each.value` or `fields = local.models[count.index]` need a specific instance and are skipped. Known siblings in an authored field or validation list are still checked.
+The rule checks field and Array item validations in each known resource instance. It follows `each.key`, `each.value` and `count.index` in the effective declaration, including Terraform override files and provider arguments written inside a resource’s `_` block. For example, if `fields = local.models[count.index].fields`, only the selected models are checked. A known zero count or empty collection skips the body. An unknown instance set still permits checks on independently authored terms.
 
 For a computed collection, the rule can check each known validation string. For example, suppose `local.rules` is `[jsonencode({ enabledMarks = [var.mark, "itlaic"] })]` and `var.mark` is unknown. With `validations = local.rules`, the rule reports the typo. With `validations = concat(local.rules, [])`, it skips the unknown encoded string. An unknown-length argument can make the entire result of `concat` unknown, including strings supplied by other arguments.
+
+TFLint supplies evaluated instance attributes for computed expressions. For overridden resources and attributes containing sensitive or ephemeral values, the rule follows the effective authored expression. It can evaluate HCL operators, cty functions and file templates in that scope. A Terraform function unavailable in that scope can leave its result unknown. An unresolved function inside `try` or `can` does not establish that its argument failed.
 
 TFLint evaluates `timestamp()` during inspection, so a validation that depends on the current time can produce different findings across runs.
 
