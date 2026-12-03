@@ -39,6 +39,7 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 	}
 	module, err := runner.GetModuleContent(&hclext.BodySchema{Blocks: []hclext.BlockSchema{
 		{Type: "locals", Body: &hclext.BodySchema{Mode: hclext.SchemaJustAttributesMode}},
+		{Type: "variable", LabelNames: []string{"name"}, Body: &hclext.BodySchema{Attributes: []hclext.AttributeSchema{{Name: "sensitive"}, {Name: "ephemeral"}}}},
 	}}, opts)
 	if err != nil {
 		return err
@@ -47,8 +48,14 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 	if err != nil {
 		return err
 	}
-	reader := expressionReader{runner: runner, childModule: !path.IsRoot(), locals: map[string]hcl.Expression{}}
+	reader := expressionReader{runner: runner, childModule: !path.IsRoot(), locals: map[string]hcl.Expression{}, publicRootVars: map[string]bool{}}
 	for _, block := range module.Blocks {
+		if block.Type == "variable" {
+			if path.IsRoot() {
+				reader.publicRootVars[block.Labels[0]] = publicVariable(block.Body.Attributes)
+			}
+			continue
+		}
 		for name, attr := range block.Body.Attributes {
 			reader.locals[name] = attr.Expr
 		}
@@ -95,6 +102,17 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 		}
 	}
 	return nil
+}
+
+// Root inputs come from literals. Only their declarations can protect them.
+func publicVariable(flags hclext.Attributes) bool {
+	for _, flag := range flags {
+		v, diags := flag.Expr.Value(nil)
+		if diags.HasErrors() || !v.RawEquals(cty.False) {
+			return false
+		}
+	}
+	return true
 }
 
 type resourceSource struct {

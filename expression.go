@@ -25,9 +25,17 @@ import (
 // only available HCL range is the expression supplying the entire value.
 type origin struct {
 	hcl.Range
-	path    string
-	inputs  []hcl.Range // child-module argument references for a computed value
-	inexact bool        // the path ends at a collection whose next index is unknown
+	path           string
+	inputs         []hcl.Range // child-module argument references for a computed value
+	inexact        bool        // the path ends at a collection whose next index is unknown
+	templateSource templateSource
+}
+
+// An escaped JSON template has a single file range. Locate its terms in
+// the decoded template when an output index cannot identify them.
+type templateSource struct {
+	line, column int
+	path         string
 }
 
 var escapePointerToken = strings.NewReplacer("~", "~0", "/", "~1")
@@ -136,19 +144,20 @@ func (v *value) appendSequence(part value) {
 }
 
 type expressionReader struct {
-	sequences     map[sequenceProjection]value
-	objectSources map[hcl.Expression]map[string]hcl.KeyValuePair
-	conversions   map[*hclsyntax.FunctionCallExpr]*collectionConversion
-	projections   map[*hclsyntax.ForExpr]*forProjection
-	runner        tflint.Runner
-	childModule   bool
-	scope         iterationScope
-	funcs         map[string]function.Function
-	root          string
-	moduleValues  map[hcl.Range]cty.Value
-	locals        map[string]hcl.Expression
-	visiting      map[string]bool
-	err           error
+	sequences      map[sequenceProjection]value
+	objectSources  map[hcl.Expression]map[string]hcl.KeyValuePair
+	conversions    map[*hclsyntax.FunctionCallExpr]*collectionConversion
+	projections    map[*hclsyntax.ForExpr]*forProjection
+	runner         tflint.Runner
+	childModule    bool
+	publicRootVars map[string]bool
+	scope          iterationScope
+	funcs          map[string]function.Function
+	root           string
+	moduleValues   map[hcl.Range]cty.Value
+	locals         map[string]hcl.Expression
+	visiting       map[string]bool
+	err            error
 }
 
 type position interface {
@@ -433,13 +442,14 @@ func (v *value) placeTemplate(at origin) {
 		if v.kind == "duplicate JSON member" && !at.inexact {
 			at.path += v.at.path
 		}
-		v.at = at
+		v.at = at.templateOrigin(v.at)
 	}
 	if v.keyAt.Filename == decodedTemplateFile {
-		v.keyAt = at
+		v.keyAt = at.templateOrigin(v.keyAt)
 	}
 	if v.use != nil && v.use.Filename == decodedTemplateFile {
-		v.use = &at
+		placed := at.templateOrigin(*v.use)
+		v.use = &placed
 	}
 	for k, child := range v.members {
 		child.placeTemplate(at.child(k))
@@ -448,6 +458,13 @@ func (v *value) placeTemplate(at origin) {
 	for i := range v.elements {
 		v.elements[i].placeTemplate(v.elementOrigin(at, i))
 	}
+}
+
+func (o origin) templateOrigin(decoded origin) origin {
+	if o.inexact {
+		o.templateSource = templateSource{line: decoded.Start.Line, column: decoded.Start.Column, path: decoded.path}
+	}
+	return o
 }
 
 func nativeCall(e hcl.Expression, name string) *hclsyntax.FunctionCallExpr {

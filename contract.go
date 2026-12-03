@@ -55,6 +55,13 @@ func (d *diagnostics) report(at origin, format string, args ...any) {
 	if at.path != "" {
 		message = fmt.Sprintf("%s (at %q)", message, at.path)
 	}
+	if site := at.templateSource; site.line != 0 {
+		message += fmt.Sprintf(" (template line %d, column %d", site.line, site.column)
+		if site.path != "" {
+			message += fmt.Sprintf(", value path %q", site.path)
+		}
+		message += ")"
+	}
 	if at.inputs == nil {
 		*d = append(*d, issue{message, at.Range})
 		return

@@ -42,9 +42,10 @@ func (a *expressionReader) scopedContext(e hcl.Expression, nativeRefs bool) (*hc
 			continue
 		}
 		v := cty.DynamicVal
-		if !nativeRefs {
-			// An embedded reference has no addressable SDK source. The caller
-			// may have marked it even when the module declaration did not.
+		publicRootInput := root == "var" && a.publicRootVars[attr.Name]
+		if !nativeRefs && !publicRootInput {
+			// An embedded reference has no addressable SDK source. A module
+			// caller can mark its argument independently of the declaration.
 			v = v.Mark(unobservedInput{})
 		}
 		switch {
