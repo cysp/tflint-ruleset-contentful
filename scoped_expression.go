@@ -1,6 +1,9 @@
 package main
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	hcljson "github.com/hashicorp/hcl/v2/json"
@@ -20,7 +23,7 @@ func (a *expressionReader) scopedContext(e hcl.Expression, nativeRefs bool) (*hc
 	for _, ref := range e.Variables() {
 		root := ref.RootName()
 		if b, ok := a.scope[root]; ok {
-			variables[root] = b
+			variables[root] = b.val
 			continue
 		}
 		if len(ref) < 2 {
@@ -112,6 +115,250 @@ func (a *expressionReader) effective(e hcl.Expression, bound boundValue) cty.Val
 		return v
 	}
 	return a.evaluate(e)
+}
+
+func (a *expressionReader) readReference(e hcl.Expression, p position, keys []sourceStep, bound boundValue) (value, bool) {
+	e = unwrapExpression(e)
+	if hcljson.IsJSONExpression(e) {
+		return a.readConstructorMember(e, p, keys, bound)
+	}
+	at := origin{Range: e.Range()}
+	switch n := e.(type) {
+	case *hclsyntax.IndexExpr:
+		k := a.evaluate(n.Key)
+		if k.IsMarked() {
+			return value{at: at}, true
+		}
+		if !k.IsKnown() || k.IsNull() {
+			return value{}, false
+		}
+		return a.readReference(n.Collection, p, slices.Concat([]sourceStep{{index: k}}, keys), bound)
+	case *hclsyntax.RelativeTraversalExpr:
+		return a.readReference(n.Source, p, slices.Concat(traversalKeys(n.Traversal), keys), bound)
+	}
+	if tr, d := hcl.AbsTraversalForExpr(e); !d.HasErrors() {
+		steps := slices.Concat(traversalKeys(tr[1:]), keys)
+		b, iter := a.scope[tr.RootName()]
+		if !iter && tr.RootName() == "local" && len(steps) > 0 {
+			name, ok := objectKey(steps[0].index)
+			if !ok || a.locals[name] == nil {
+				return value{}, false
+			}
+			if a.visiting[name] {
+				return value{at: at}, true
+			}
+			if a.visiting == nil {
+				a.visiting = map[string]bool{}
+			}
+			a.visiting[name] = true
+			defer delete(a.visiting, name)
+			return a.readSource(a.locals[name], p, steps[1:], nil, bound)
+		}
+		if !iter || b.source == nil {
+			return value{}, false
+		}
+		// The collection may have a known member even when a neighbouring
+		// unknown made the containing fields or JSON string unavailable.
+		var member boundValue = func() cty.Value { return b.val }
+		for _, step := range steps {
+			member = member.child(step.index)
+		}
+		step := b.step
+		if b.resourceEach {
+			if len(steps) == 0 {
+				return value{}, false
+			}
+			switch {
+			case steps[0].index.RawEquals(cty.StringVal("key")):
+				step.selectKey = true
+			case steps[0].index.RawEquals(cty.StringVal("value")):
+			default:
+				return value{}, false
+			}
+			steps = steps[1:]
+		}
+		return a.readSource(b.source, p, slices.Concat([]sourceStep{step}, steps), nil, member.or(bound))
+	}
+	if len(keys) == 0 {
+		return value{}, false
+	}
+	if conditional, ok := e.(*hclsyntax.ConditionalExpr); ok {
+		if branch := a.selectedBranch(conditional, nil); branch != nil {
+			return a.readSource(branch, p, keys, a.scope, bound)
+		}
+	}
+	if call := nativeCall(e, "merge"); call != nil {
+		// merge is shallow: exactly one argument supplies a known member.
+		k, ok := objectKey(keys[0].index)
+		if !ok {
+			return value{}, false
+		}
+		var winner hcl.Expression
+		for _, arg := range call.Args {
+			obj := a.evaluate(arg)
+			if obj.IsMarked() {
+				return value{at: at}, true
+			}
+			present, known := mergeMembership(obj, k)
+			if !known {
+				winner = nil
+			} else if present {
+				winner = arg
+			}
+		}
+		if winner != nil {
+			return a.readSource(winner, p, keys, a.scope, bound)
+		}
+		return value{}, false
+	}
+	return a.readConstructorMember(e, p, keys, bound)
+}
+
+func (a *expressionReader) readConstructorMember(e hcl.Expression, p position, keys []sourceStep, bound boundValue) (value, bool) {
+	if len(keys) == 0 {
+		return value{}, false
+	}
+	next, marked := a.selectExpression(e, keys[0])
+	if marked {
+		return value{at: origin{Range: e.Range()}}, true
+	}
+	if next == nil {
+		return value{}, false
+	}
+	if keys[0].selectKey {
+		if len(keys) != 1 {
+			return value{}, false
+		}
+		return fromValue(keys[0].index, a.keyOrigin(next), p), true
+	}
+	return a.readSource(next, p, keys[1:], a.scope, bound)
+}
+
+// Follow a computed key to its definition. A bare constructor key names itself.
+func (a *expressionReader) keyOrigin(e hcl.Expression) origin {
+	at := origin{Range: e.Range()}
+	if key, ok := e.(*hclsyntax.ObjectConsKeyExpr); ok {
+		if !key.ForceNonLiteral && hcl.ExprAsKeyword(key.Wrapped) != "" {
+			return at
+		}
+		e = key.Wrapped
+	}
+	if v, ok := a.readReference(e, jsonValue, nil, nil); ok {
+		return v.at
+	}
+	return at
+}
+
+func traversalKeys(tr hcl.Traversal) []sourceStep {
+	keys := make([]sourceStep, 0, len(tr))
+	for _, s := range tr {
+		switch s := s.(type) {
+		case hcl.TraverseAttr:
+			keys = append(keys, sourceStep{index: cty.StringVal(s.Name)})
+		case hcl.TraverseIndex:
+			keys = append(keys, sourceStep{index: s.Key})
+		}
+	}
+	return keys
+}
+
+func (a *expressionReader) readSource(e hcl.Expression, p position, keys []sourceStep, scope iterationScope, bound boundValue) (value, bool) {
+	previous := a.scope
+	a.scope = scope
+	defer func() { a.scope = previous }()
+	if len(keys) == 0 {
+		return a.readBound(e, p, bound), true
+	}
+	if result, ok := a.readReference(e, p, keys, bound); ok {
+		return result, true
+	}
+	// A caller or an opaque operation may supply the collection. Select from
+	// its actual value and retain its expression for TFLint's module remapping.
+	result := a.evaluate(e)
+	at := origin{Range: e.Range()}
+	for _, step := range keys {
+		if result.IsMarked() {
+			return value{at: at}, true
+		}
+		if !result.IsKnown() {
+			return value{}, false
+		}
+		token, ok := objectKey(step.index)
+		if !ok {
+			return value{}, false
+		}
+		at = at.child(token)
+		if step.selectKey && result.Type().IsSetType() {
+			// The iterator uses the set member itself as both key and value.
+			result = step.index
+			continue
+		}
+		child, diags := hcl.Index(result, step.index, nil)
+		if diags.HasErrors() {
+			return value{}, false
+		}
+		if step.selectKey {
+			result = step.index
+		} else {
+			result = child
+		}
+	}
+	// A scoped operation can be opaque here even when TFLint bound its result.
+	// Let the consumer consult that binding under its normal protection checks.
+	if a.scope.dependsOn(e) && !result.IsWhollyKnown() && !result.ContainsMarked() {
+		return value{}, false
+	}
+	return fromValue(result, at, p), true
+}
+
+// A nullable unknown object can contribute only its declared attributes.
+// A null merge argument contributes none of them.
+func mergeMembership(obj cty.Value, key string) (present, known bool) {
+	switch {
+	case obj.IsNull():
+		return false, true
+	case obj.Type().IsObjectType():
+		if !obj.Type().HasAttribute(key) {
+			return false, true
+		}
+		return true, obj.IsKnown() || obj.Range().DefinitelyNotNull()
+	case obj.Type().IsMapType() && obj.IsKnown():
+		return obj.HasIndex(cty.StringVal(key)).True(), true
+	default:
+		return false, false
+	}
+}
+
+func (a *expressionReader) readMerge(call *hclsyntax.FunctionCallExpr, p position, bound boundValue) value {
+	at := origin{Range: call.Range()}
+	obj := value{kind: "object", at: at, members: map[string]value{}}
+	for _, arg := range call.Args {
+		raw := a.evaluate(arg)
+		if raw.IsMarked() {
+			return value{at: at}
+		}
+		if raw.IsNull() {
+			continue
+		}
+		var part value
+		if _, diags := hcl.ExprMap(arg); !diags.HasErrors() || nativeCall(arg, "merge") != nil {
+			// A constructor only projects its own members. A later argument that
+			// replaces one of them also replaces its source before inspection.
+			part = a.readBound(arg, p, bound)
+		} else {
+			part = a.read(arg, p)
+		}
+		if part.kind != "object" || part.unknownKeys {
+			obj.unknownKeys = true
+			for k, v := range obj.members {
+				if present, known := mergeMembership(raw, k); present || !known {
+					obj.members[k] = value{at: v.at, keyAt: v.keyAt}
+				}
+			}
+		}
+		maps.Copy(obj.members, part.members)
+	}
+	return obj
 }
 
 func (a *expressionReader) selectedBranch(e *hclsyntax.ConditionalExpr, bound boundValue) hcl.Expression {

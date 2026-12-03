@@ -31,6 +31,31 @@ func testEscapedArguments(t *testing.T) {
   }
 }
 `
+	t.Run("native and partial override", func(t *testing.T) {
+		root := fixture(t)
+		main := filepath.Join(root, "main.tf")
+		writeFile(t, main, model)
+		command(t, root, 0, "terraform", "validate")
+		const typo = `unknown enabledMarks value "itlaic"; did you mean "italic"?`
+		lintSpans(t, root, "main.tf", model, map[string]string{typo: `"itlaic"`})
+		fixed := replaceOnce(t, model, `"itlaic"`, `"bold"`)
+		writeFile(t, main, fixed)
+		lint(t, root)
+
+		override := filepath.Join(root, "override.tf")
+		const selectHome = `resource "contentful_content_type" "article" {
+  _ { space_id = "home" }
+}`
+		writeFile(t, override, selectHome)
+		command(t, root, 0, "terraform", "validate")
+		const sameSpace = "resource source for enabled resource-hyperlink must refer to a different space"
+		for _, finding := range lint(t, root, sameSpace) {
+			checkSpan(t, finding.Range, "main.tf", fixed, `"crn:contentful:::content:spaces/home"`)
+		}
+		writeFile(t, override, replaceOnce(t, selectHome, `"home"`, `"other"`))
+		lint(t, root)
+	})
+
 	t.Run("overrides in either spelling", func(t *testing.T) {
 		root := fixture(t)
 		main := filepath.Join(root, "main.tf")

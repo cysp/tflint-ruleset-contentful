@@ -12,10 +12,20 @@ import (
 	tfmarks "github.com/terraform-linters/tflint-plugin-sdk/terraform/lang/marks"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
+	"github.com/zclconf/go-cty/cty/function/stdlib"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 )
 
-type iterationScope map[string]cty.Value
+// A binding has an evaluated value and, when traceable, its authored source.
+// The step selects the value or key in the source collection.
+type binding struct {
+	val          cty.Value
+	resourceEach bool
+	source       hcl.Expression
+	step         sourceStep
+}
+
+type iterationScope map[string]binding
 
 func (s iterationScope) dependsOn(e hcl.Expression) bool {
 	if len(s) > 0 {
@@ -44,7 +54,7 @@ func (a *expressionReader) instances(attrs hclext.Attributes, fields, space *hcl
 			if n, ok := instanceCount(a.moduleValue(meta.Expr)); ok {
 				for i := range n {
 					index := cty.NumberIntVal(int64(i))
-					if !visit(iterationScope{"count": cty.ObjectVal(map[string]cty.Value{"index": index})}, i) {
+					if !visit(iterationScope{"count": {val: cty.ObjectVal(map[string]cty.Value{"index": index})}}, i) {
 						break
 					}
 				}
@@ -56,7 +66,10 @@ func (a *expressionReader) instances(attrs hclext.Attributes, fields, space *hcl
 				i := 0
 				for it := v.ElementIterator(); it.Next(); {
 					k, elem := it.Element()
-					each := cty.ObjectVal(map[string]cty.Value{"key": k, "value": elem})
+					each := binding{
+						val:    cty.ObjectVal(map[string]cty.Value{"key": k, "value": elem}),
+						source: meta.Expr, step: sourceStep{index: k, selectKey: v.Type().IsSetType()}, resourceEach: true,
+					}
 					if !visit(iterationScope{"each": each}, i) {
 						break
 					}
@@ -94,6 +107,41 @@ func knownInstanceKeys(v cty.Value) bool {
 }
 
 type boundValue func() cty.Value
+
+// Prefer the evaluated source member. The enclosing attribute may carry more
+// information when the member came from a partially evaluated comprehension.
+func (b boundValue) or(enclosing boundValue) boundValue {
+	if enclosing == nil {
+		return b
+	}
+	return func() cty.Value {
+		v := b()
+		if v != cty.NilVal && (v.IsWhollyKnown() || v.ContainsMarked()) {
+			return v
+		}
+		if outer := enclosing(); outer != cty.NilVal {
+			return outer
+		}
+		return v
+	}
+}
+
+func (b boundValue) slice(start, end int) boundValue {
+	if b == nil {
+		return nil
+	}
+	return sync.OnceValue(func() cty.Value {
+		v := b()
+		if v == cty.NilVal || !v.IsKnown() || v.IsNull() || v.IsMarked() {
+			return cty.NilVal
+		}
+		part, err := stdlib.Slice(v, cty.NumberIntVal(int64(start)), cty.NumberIntVal(int64(end)))
+		if err != nil {
+			return cty.NilVal
+		}
+		return part
+	})
+}
 
 func (b boundValue) decoded() boundValue {
 	if b == nil {

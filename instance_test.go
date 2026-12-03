@@ -4,12 +4,14 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func testInstanceExpressions(t *testing.T) {
+	t.Run("module input supplies repeated fields", testRepeatedModuleInput)
 	resource := func(meta, fields string) string {
 		return `
 resource "contentful_content_type" "models" {
@@ -44,6 +46,25 @@ resource "contentful_content_type" "models" {
 		lint(t, root)
 	})
 
+	t.Run("expanded constructor arguments", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		source := resource(`for_each = {article = "bold"}`, `[merge([local.rich_field, {
+    validations = concat([
+      [jsonencode([{enabledMarks=[each.value, var.mark, "expandedMark"]}]...)],
+      [],
+    ]...)
+  }]...)]`)
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lintSpans(t, root, "models.tf", source, map[string]string{
+			`unknown enabledMarks value "expandedMark"`: `"expandedMark"`,
+		})
+		writeFile(t, path, replaceOnce(t, source, "expandedMark", "bold"))
+		lint(t, root)
+	})
+
+	t.Run("authored collection sources", func(t *testing.T) { testCollectionSources(t, resource) })
 	t.Run("invalid index in effective instance", func(t *testing.T) {
 		root := fixture(t)
 		path := filepath.Join(root, "models.tf")
@@ -112,6 +133,43 @@ resource "contentful_content_type" "models" {
 		lint(t, root)
 	})
 
+	t.Run("merged models", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		source := `locals {
+  first = { fields = [merge(local.rich_field, {
+    validations = [jsonencode({ enabledMarks = [var.mark, "futureMark"] })] # first definition
+  })] }
+  second = { fields = [merge(local.rich_field, {
+    validations = [jsonencode({ enabledMarks = ["futureMark"] })] # second definition
+  })] }
+  private = { fields = sensitive([merge(local.rich_field, {
+    validations = [jsonencode({ enabledMarks = ["redacted-control-private"] })]
+  })]) }
+  superseded = { fields = [merge(local.rich_field, {
+    validations = [jsonencode({ enabledMarks = ["overwrittenMark"] })]
+  })] }
+  models = merge(
+    { draft = local.superseded, first = local.first },
+    { draft = local.second, shared = local.first, private = local.private },
+  )
+}
+` + resource("for_each = local.models", "each.value.fields")
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		const message = `unknown enabledMarks value "futureMark"`
+		checkUseSiteFindings(t, root, "models.tf", source, map[string]useSiteFinding{
+			"first definition":  {message, `"futureMark"`},
+			"second definition": {message, `"futureMark"`},
+		})
+		source = replaceOnce(t, source, `var.mark, "futureMark"`, `var.mark, "italic"`)
+		writeFile(t, path, source)
+		checkUseSiteFindings(t, root, "models.tf", source, map[string]useSiteFinding{
+			"second definition": {message, `"futureMark"`},
+		})
+		writeFile(t, path, replaceOnce(t, source, `"futureMark"`, `"bold"`))
+		lint(t, root)
+	})
 	t.Run("item link target", func(t *testing.T) {
 		root := fixture(t)
 		path := filepath.Join(root, "models.tf")
@@ -131,6 +189,63 @@ resource "contentful_content_type" "models" {
 		writeFile(t, path, replaceOnce(t, source, `photo = "Asset"`, `photo = "Entry"`))
 		lint(t, root)
 	})
+	t.Run("count index", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		source := `locals {
+  marks = ["italic", "countedMark", "unusedMark"]
+}
+` + resource("count = 2", `[{
+    id = "body", name = "Body", type = "RichText", localized = false, required = false
+    validations = [jsonencode({ enabledMarks = [local.marks[count.index]] })]
+  }]`)
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lintSpans(t, root, "models.tf", source, map[string]string{
+			`unknown enabledMarks value "countedMark"`: `"countedMark"`,
+		})
+		writeFile(t, path, replaceOnce(t, source, `"countedMark"`, `"bold"`))
+		lint(t, root)
+	})
+	t.Run("effective for_each override", func(t *testing.T) {
+		root := fixture(t)
+		source := `locals {
+  marks = { original = "primaryMark", replacement = "overrideMark" }
+}
+` + resource(`for_each = toset(["original"])`, `[{
+    id = "body", name = "Body", type = "RichText", localized = false, required = false
+    validations = [jsonencode({ enabledMarks = [local.marks[each.key]] })]
+  }]`)
+		writeFile(t, filepath.Join(root, "models.tf"), source)
+		overridePath := filepath.Join(root, "override.tf")
+		override := `resource "contentful_content_type" "models" { for_each = toset(["replacement"]) }`
+		writeFile(t, overridePath, override)
+		command(t, root, 0, "terraform", "validate")
+		lintSpans(t, root, "models.tf", source, map[string]string{
+			`unknown enabledMarks value "overrideMark"`: `"overrideMark"`,
+		})
+		writeFile(t, overridePath, replaceOnce(t, override, `["replacement"]`, `[]`))
+		lint(t, root)
+	})
+
+	t.Run("host values in concatenated validations", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		source := resource(`for_each = toset(["article", "author"])`, `[merge(local.rich_field, {
+    validations = concat(
+      [jsonencode({enabledMarks = ["bold"]})],
+      [jsonencode({enabledMarks = [startswith(each.key, "art") ? "concatMark" : "italic"]})],
+    )
+  })]`)
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lintSpans(t, root, "models.tf", source, map[string]string{
+			`unknown enabledMarks value "concatMark"`: `startswith(each.key, "art") ? "concatMark" : "italic"`,
+		})
+		writeFile(t, path, replaceOnce(t, source, "concatMark", "italic"))
+		lint(t, root)
+	})
+
 	t.Run("resource node source belongs to this instance", func(t *testing.T) {
 		root := fixture(t)
 		path := filepath.Join(root, "models.tf")
@@ -166,4 +281,46 @@ resource "contentful_content_type" "models" {
 		writeFile(t, filepath.Join(root, "mark.tftpl"), "italic")
 		lint(t, root)
 	})
+}
+
+func testRepeatedModuleInput(t *testing.T) {
+	root := fixture(t)
+	child := filepath.Join(root, "child")
+	if err := os.Mkdir(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(child, "main.tf"), `
+terraform {
+  required_providers { cms = { source = "cysp/contentful" } }
+}
+variable "models" {}
+locals { selection = var.models }
+resource "contentful_content_type" "article" {
+  provider = cms
+  for_each = local.selection
+  content_type_id = each.key
+  space_id = "example"
+  environment_id = "master"
+  name = "Article"
+  description = ""
+  display_field = "body"
+  fields = each.value
+}
+`)
+	const fields = `{article = [{id="body", name="Body", type="RichText", localized=false, required=false, validations=[jsonencode({enabledMarks=["callerTypo"]})]}]}`
+	caller := `module "model" {
+  source = "./child"
+  providers = { cms = cms.editor }
+  models = ` + fields + `
+}`
+	path := filepath.Join(root, "main.tf")
+	writeFile(t, path, caller)
+	config := filepath.Join(root, ".tflint.hcl")
+	writeFile(t, config, readFile(t, config)+"\n"+`config { call_module_type = "local" }`)
+	command(t, root, 0, "terraform", "get")
+	command(t, root, 0, "terraform", "validate")
+	issues := lint(t, root, `unknown enabledMarks value "callerTypo"`)
+	checkSpan(t, issues[0].Range, "main.tf", caller, fields)
+	writeFile(t, path, replaceOnce(t, caller, "callerTypo", "bold"))
+	lint(t, root)
 }
