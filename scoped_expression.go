@@ -260,6 +260,9 @@ func (a *expressionReader) readReference(e hcl.Expression, p position, keys []so
 		if conversion := a.collectionConversion(call); conversion != nil {
 			return a.readConversion(conversion, call, p, keys, bound)
 		}
+		if result, ok := a.readSequenceSelection(call, p, keys, bound); ok {
+			return result, true
+		}
 	}
 	if len(keys) == 0 {
 		return value{}, false

@@ -8,6 +8,7 @@ import (
 )
 
 func testPartialSequences(t *testing.T) {
+	t.Run("selected instance values", testSelectedInstanceValues)
 	const definitions = `
 variable "pick" { type = bool }
 locals {
@@ -26,6 +27,13 @@ locals {
 		{"filtered suffix", "[for row in local.rows : row.rule if row.include]"},
 		{"filtered prefix", filteredPrefix},
 		{"select fixed prefix", "[" + filteredPrefix + "[0]]"},
+		{"index concat prefix", "[concat([local.bad], local.optional)[0]]"},
+		{"slice concat prefix", "slice(concat([local.bad], local.optional), 0, 1)"},
+		{"element concat suffix", "[element(concat(local.optional, [local.bad]), -1)]"},
+		{"slice across gap", "slice(concat([local.bad], local.optional, [local.good]), 0, 2)"},
+		{"select nested member", "[concat([{rules = [local.bad]}], var.pick ? [{rules = [local.good]}] : [])[0].rules[0]]"},
+		{"negative element after two gaps", "[element(concat(local.optional, [local.good], local.optional, [local.bad, local.good]), -2)]"},
+		{"negative element of filtered rows", "[element([for row in local.rows : row.rule if row.include], -1)]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := fixture(t)
@@ -38,6 +46,17 @@ locals {
 			lint(t, root)
 		})
 	}
+	t.Run("index after optional prefix", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		source := replaceOnce(t, readFile(t, path), titleRules, "[concat(local.optional, [local.bad])[0]]") + definitions
+		writeFile(t, path, source)
+		lint(t, root)
+		t.Setenv("TF_VAR_pick", "true")
+		lint(t, root)
+		t.Setenv("TF_VAR_pick", "false")
+		lint(t, root, "size.max must be at least min")
+	})
 	t.Run("partial fields and item validations", func(t *testing.T) {
 		root := fixture(t)
 		path := filepath.Join(root, "rules.tf")
@@ -62,6 +81,11 @@ resource "contentful_content_type" "article" {
 		for _, rules := range []string{
 			"[for row in [{include=var.pick, rule=local.bad}] : row.rule if row.include]",
 			"[[for row in local.rows : row.rule if row.include][0]]",
+			"[element(concat(local.optional, [local.bad], local.optional, [local.good]), -2)]",
+			"[element(concat([local.bad], local.optional), 3)]",
+			"slice(concat(local.optional, [local.good, local.bad]), 1, 2)",
+			"[element(concat([local.bad], local.optional), sensitive(0))]",
+			"slice(concat([local.bad], local.optional), 0, sensitive(1))",
 			"concat(sensitive(local.optional), [local.bad])",
 			"concat([local.bad], concat(sensitive([local.good]), local.optional))",
 			"[for row in local.rows : row.rule if sensitive(row.include)]",
