@@ -12,6 +12,8 @@ import (
 func testCollectionSources(t *testing.T, resource func(string, string) string) {
 	for _, tc := range []struct{ name, selector string }{
 		{"object selector key", `{(each.value) = ["image"]}`},
+		{"comprehension selector key", `{for k in [each.value] : k => ["image"]}`},
+		{"grouped selector key", `{for k in [each.value] : k => "image"...}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := fixture(t)
@@ -44,6 +46,7 @@ func testCollectionSources(t *testing.T, resource func(string, string) string) {
 	const flagMessage = "unsupported regexp flag 'x' (supported: i, m, s, u, g)"
 	for _, tc := range []struct{ name, keys, meta, fields, first, second string }{
 		{"map keys", "{\n ix = true # first\n mx = true # second\n}", "local.keys", flags, "ix", "mx"},
+		{"comprehension keys", "{\n ix = true # first\n mx = true # second\n}", "{for k, v in local.keys : k => v}", flags, "ix", "mx"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := fixture(t)
@@ -120,6 +123,19 @@ variable "defaults" {}
 		issues := lint(t, root, "linkContentType does not apply to Link to Asset")
 		checkSpan(t, issues[0].Range, "main.tf", caller, models)
 		writeFile(t, path, replaceOnce(t, caller, `linkContentType=["article"]`, `linkMimetypeGroup=["image"]`))
+		lint(t, root)
+	})
+
+	t.Run("host computed member of an opaque collection", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		source := resource(`for_each = {for id in ["article"] : id => compact([startswith(id, "art") ? "opaqueTypo" : "italic"])}`, `[merge(local.rich_field, {
+			validations=[jsonencode({enabledMarks=[var.mark,each.value[0]]})]
+		})]`)
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lint(t, root, `unknown enabledMarks value "opaqueTypo"`)
+		writeFile(t, path, replaceOnce(t, source, "opaqueTypo", "italic"))
 		lint(t, root)
 	})
 

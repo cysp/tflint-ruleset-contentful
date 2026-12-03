@@ -88,6 +88,7 @@ func (v value) placedElement(i int) value {
 
 type expressionReader struct {
 	objectSources map[hcl.Expression]map[string]hcl.KeyValuePair
+	projections   map[*hclsyntax.ForExpr]*forProjection
 	runner        tflint.Runner
 	scope         iterationScope
 	funcs         map[string]function.Function
@@ -200,11 +201,15 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 	if call := nativeCall(e, "merge"); call != nil && p != encodedRule {
 		return a.readMerge(call, p, bound)
 	}
-	if n, ok := e.(*hclsyntax.ConditionalExpr); ok {
+	switch n := e.(type) {
+	case *hclsyntax.ConditionalExpr:
 		if branch := a.selectedBranch(n, bound); branch != nil {
 			return a.readBound(branch, p, bound)
 		}
-
+	case *hclsyntax.ForExpr:
+		if result, ok := a.readFor(n, p, bound); ok {
+			return result
+		}
 	}
 	if p == encodedRule {
 		if arg := jsonEncodeArgument(e); arg != nil {

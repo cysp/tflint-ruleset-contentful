@@ -20,6 +20,7 @@ import (
 // The step selects the value or key in the source collection.
 type binding struct {
 	val          cty.Value
+	outer        iterationScope
 	resourceEach bool
 	source       hcl.Expression
 	step         sourceStep
@@ -111,6 +112,9 @@ type boundValue func() cty.Value
 // Prefer the evaluated source member. The enclosing attribute may carry more
 // information when the member came from a partially evaluated comprehension.
 func (b boundValue) or(enclosing boundValue) boundValue {
+	if b == nil {
+		return enclosing
+	}
 	if enclosing == nil {
 		return b
 	}

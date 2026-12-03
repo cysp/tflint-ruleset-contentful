@@ -65,6 +65,36 @@ resource "contentful_content_type" "models" {
 	})
 
 	t.Run("authored collection sources", func(t *testing.T) { testCollectionSources(t, resource) })
+	t.Run("host values in module comprehensions", func(t *testing.T) {
+		const lookup = `lookup({body = "lookupTypo"}, key, "bold")`
+		const field = `{
+    id = key, name = "Body", type = "RichText", localized = false, required = false,
+    validations = [
+      jsonencode({enabledMarks = [` + lookup + `]}),
+      jsonencode({enabledMarks = [lookup({body = var.secret}, key, "bold")]}),
+      var.serialized,
+    ]
+  }`
+		const localModels = `locals { models = {for key in ["body"] : key => [` + field + `]} }`
+		for _, tc := range []struct{ name, locals, repetition, fields string }{
+			{"singleton", "", "", `[for key in ["body"] : ` + field + `]`},
+			{"selected local", localModels, "", "local.models.body"},
+			{"selected local in repeated resource", localModels, `for_each = toset(["body"])`, "local.models[each.key]"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := fixture(t)
+				path := filepath.Join(root, "models.tf")
+				source := tc.locals + resource(tc.repetition, tc.fields)
+				writeFile(t, path, source)
+				command(t, root, 0, "terraform", "validate")
+				lintSpans(t, root, "models.tf", source, map[string]string{
+					`unknown enabledMarks value "lookupTypo"`: lookup,
+				})
+				writeFile(t, path, replaceOnce(t, source, "lookupTypo", "bold"))
+				lint(t, root)
+			})
+		}
+	})
 	t.Run("invalid index in effective instance", func(t *testing.T) {
 		root := fixture(t)
 		path := filepath.Join(root, "models.tf")
@@ -227,6 +257,28 @@ resource "contentful_content_type" "models" {
 		writeFile(t, overridePath, replaceOnce(t, override, `["replacement"]`, `[]`))
 		lint(t, root)
 	})
+	t.Run("projected for_each and partial validation strings", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		source := `locals {
+  marks = {
+    article = "comprehensionMark" # article value
+    author  = "comprehensionMark" # author value
+  }
+  models = { for id, mark in local.marks : id => [
+    merge(local.rich_field, { validations = concat([jsonencode({ enabledMarks = [var.mark, mark] })], []) })
+  ] }
+}
+` + resource("for_each = local.models", "each.value")
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		const message = `unknown enabledMarks value "comprehensionMark"`
+		checkUseSiteFindings(t, root, "models.tf", source, map[string]useSiteFinding{
+			"article value": {message, `"comprehensionMark"`}, "author value": {message, `"comprehensionMark"`},
+		})
+		writeFile(t, path, strings.ReplaceAll(source, "comprehensionMark", "italic"))
+		lint(t, root)
+	})
 
 	t.Run("host values in concatenated validations", func(t *testing.T) {
 		root := fixture(t)
@@ -244,6 +296,38 @@ resource "contentful_content_type" "models" {
 		})
 		writeFile(t, path, replaceOnce(t, source, "concatMark", "italic"))
 		lint(t, root)
+	})
+
+	t.Run("host values in projected instance members", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		source := resource(`for_each = {for id in ["article", "author"] : id => startswith(id, "art") ? "projectedMark" : "italic"}`, `[merge(local.rich_field, {
+    validations = [jsonencode({enabledMarks = [var.mark, each.value]})]
+  })]`)
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lintSpans(t, root, "models.tf", source, map[string]string{
+			`unknown enabledMarks value "projectedMark"`: `startswith(id, "art") ? "projectedMark" : "italic"`,
+		})
+		writeFile(t, path, replaceOnce(t, source, "projectedMark", "italic"))
+		lint(t, root)
+	})
+
+	t.Run("protected keys and iterator shadowing", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		const selected = `[for local in [{selected = "italic"}] : local.selected]`
+		source := `locals { selected = "unusedMark" }
+` + resource(`for_each = { article = "example" }`, `[merge(local.rich_field,{validations = [
+      jsonencode({(sensitive(each.key)) = true, enabledMarks = ["redacted-control"]}),
+      jsonencode({enabledMarks = `+selected+`}),
+    ]})]`)
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lint(t, root)
+		source = replaceOnce(t, source, selected, strings.ReplaceAll(selected, "italic", "shadowMark"))
+		writeFile(t, path, source)
+		lintSpans(t, root, "models.tf", source, map[string]string{`unknown enabledMarks value "shadowMark"`: `"shadowMark"`})
 	})
 
 	t.Run("resource node source belongs to this instance", func(t *testing.T) {
