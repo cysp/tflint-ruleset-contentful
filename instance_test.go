@@ -1,0 +1,169 @@
+//go:build integration
+
+package main
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func testInstanceExpressions(t *testing.T) {
+	resource := func(meta, fields string) string {
+		return `
+resource "contentful_content_type" "models" {
+  provider        = cms.editor
+  ` + meta + `
+  space_id        = "example"
+  environment_id  = "master"
+  content_type_id = "article"
+  name            = "Article"
+  description     = "Model"
+  display_field   = "body"
+  fields          = ` + fields + `
+}
+`
+	}
+	t.Run("length of a collection containing a sensitive member", func(t *testing.T) {
+		root := fixture(t)
+		writeFile(t, filepath.Join(root, "models.tf"), resource(`for_each = {article = true}`, "[]"))
+		path := filepath.Join(root, "override.tf")
+		source := `resource "contentful_content_type" "models" {
+  fields = [{id="body", name="Body", type="Symbol", localized=false, required=false, validations=[
+    jsonencode({regexp = {pattern = "x", flags = length([sensitive(each.value)]) == 1 ? "ix" : "i"}}),
+    jsonencode({regexp = {pattern = "x", flags = length(sensitive([each.value])) == 1 ? "iz" : "i"}}),
+  ]}]
+}`
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lintSpans(t, root, "override.tf", source, map[string]string{
+			"unsupported regexp flag 'x' (supported: i, m, s, u, g)": `"ix"`,
+		})
+		writeFile(t, path, replaceOnce(t, source, `"ix"`, `"im"`))
+		lint(t, root)
+	})
+
+	t.Run("invalid index in effective instance", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		const pick = "local.lists[each.value]"
+		source := `locals { lists = [[local.rich_field]] }` + resource(`for_each = {article = 1}`, pick)
+		for _, tc := range []struct{ key, detail string }{
+			{"1", "greater than or equal to the length of the collection"},
+			{"null", "null value as an indexing key"},
+		} {
+			writeFile(t, path, replaceOnce(t, source, "article = 1", "article = "+tc.key))
+			result := command(t, root, 1, "tflint", "--format=json")
+			var report struct {
+				Issues []cliIssue
+				Errors []struct{ Message string }
+			}
+			if err := json.Unmarshal(result, &report); err != nil {
+				t.Fatal(err)
+			}
+			// TFLint embeds the range of [each.value] in the rule error message.
+			const at = "models.tf:11,32-44: Invalid index"
+			if len(report.Issues) != 0 || len(report.Errors) != 1 ||
+				!strings.Contains(report.Errors[0].Message, at) || !strings.Contains(report.Errors[0].Message, tc.detail) {
+				t.Fatalf("expected one %q error at %s: %s", tc.detail, at, result)
+			}
+		}
+		writeFile(t, path, replaceOnce(t, source, pick, "try("+pick+", [local.rich_field])"))
+		lint(t, root)
+		writeFile(t, path, replaceOnce(t, source, "article = 1", "article = 0"))
+		lint(t, root)
+	})
+
+	t.Run("file template requires all referenced variables", func(t *testing.T) {
+		root := fixture(t)
+		writeFile(t, filepath.Join(root, "models.tf"), resource(`for_each = {article = "ix"}`, "[]"))
+		writeFile(t, filepath.Join(root, "flags.tftpl"), "${try(optional, fallback)}")
+		path := filepath.Join(root, "override.tf")
+		const call = `templatefile("${path.module}/flags.tftpl", {fallback=each.value})`
+		source := `resource "contentful_content_type" "models" {
+  fields = [{id="body", name="Body", type="Symbol", localized=false, required=false, validations=[
+    jsonencode({regexp={pattern="x", flags=try(` + call + `, "i")}}),
+    jsonencode({regexp={pattern="x", flags=can(` + call + `) ? "iy" : "i"}}),
+  ]}]
+}`
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lint(t, root)
+		writeFile(t, path, strings.ReplaceAll(source, "{fallback=each.value}", "{fallback=each.value, optional=each.value}"))
+		lint(t, root, "unsupported regexp flag 'x'", "unsupported regexp flag 'y'")
+	})
+
+	t.Run("invalid template results are caught by try", func(t *testing.T) {
+		root := fixture(t)
+		writeFile(t, filepath.Join(root, "models.tf"), resource(`for_each = {article = "i"}`, "[]"))
+		tmpl := filepath.Join(root, "flags.tftpl")
+		source := `resource "contentful_content_type" "models" {
+  fields = [{id="body", name="Body", type="Symbol", localized=false, required=false, validations=[
+    jsonencode({regexp={pattern="x", flags=try(templatefile("${path.module}/flags.tftpl", {flag=each.value}), "ix")}})
+  ]}]
+}`
+		writeFile(t, filepath.Join(root, "override.tf"), source)
+		for _, template := range []string{`${null}`, `${templatefile("nested.tftpl", {})}`} {
+			writeFile(t, tmpl, template)
+			lint(t, root, "unsupported regexp flag 'x'")
+		}
+		writeFile(t, tmpl, `${flag}`)
+		lint(t, root)
+	})
+
+	t.Run("item link target", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		source := resource(`for_each = { author = "Entry", photo = "Asset" }`, `[{
+    id = "body", name = "Body", type = "Array", localized = false, required = false
+    items = {
+      type        = "Link"
+      link_type   = each.value
+      validations = [jsonencode({ linkContentType = ["article"] })]
+    }
+  }]`)
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lintSpans(t, root, "models.tf", source, map[string]string{
+			"linkContentType does not apply to Link to Asset": "linkContentType",
+		})
+		writeFile(t, path, replaceOnce(t, source, `photo = "Asset"`, `photo = "Entry"`))
+		lint(t, root)
+	})
+	t.Run("resource node source belongs to this instance", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "models.tf")
+		source := resource(`for_each = { article = "example", author = "elsewhere" }`, `[merge(local.rich_field,{validations=[
+      jsonencode({enabledNodeTypes = ["resource-hyperlink"]}),
+      jsonencode({nodes = {resource-hyperlink = {
+        validations = [], allowedResources = [{type = "Contentful:Entry", contentTypes=["article"], source="crn:contentful:::content:spaces/example"}]
+      }}})
+    ]})]`)
+		source = replaceOnce(t, source, `space_id        = "example"`, "space_id        = each.value")
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lint(t, root, "resource source for enabled resource-hyperlink must refer to a different space")
+		writeFile(t, path, replaceOnce(t, source, `article = "example"`, `article = "foreign"`))
+		lint(t, root)
+	})
+
+	t.Run("file template in overridden instances", func(t *testing.T) {
+		root := fixture(t)
+		writeFile(t, filepath.Join(root, "models.tf"), resource(`for_each = {article="templateMark", author="italic"}`, `[local.rich_field]`))
+		writeFile(t, filepath.Join(root, "mark.tftpl"), "${mark}\n")
+		path := filepath.Join(root, "override.tf")
+		const call = `trimspace(templatefile("${path.module}/mark.tftpl",{mark=each.value}))`
+		source := `resource "contentful_content_type" "models" {
+  fields = [merge(local.rich_field, {validations=[jsonencode({enabledMarks=[
+    try(` + call + `, "unreachableMark"),
+    can(` + call + `) ? "italic" : "unreachableMark",
+  ]})]})]
+}`
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lint(t, root, `unknown enabledMarks value "templateMark"`)
+		writeFile(t, filepath.Join(root, "mark.tftpl"), "italic")
+		lint(t, root)
+	})
+}

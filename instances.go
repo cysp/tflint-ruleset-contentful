@@ -1,0 +1,237 @@
+package main
+
+import (
+	"iter"
+	"math/big"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/terraform-linters/tflint-plugin-sdk/hclext"
+	tfmarks "github.com/terraform-linters/tflint-plugin-sdk/terraform/lang/marks"
+	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
+	ctyjson "github.com/zclconf/go-cty/cty/json"
+)
+
+type iterationScope map[string]cty.Value
+
+func (s iterationScope) dependsOn(e hcl.Expression) bool {
+	if len(s) > 0 {
+		for _, tr := range e.Variables() {
+			if _, ok := s[tr.RootName()]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type resourceInstance struct {
+	scope iterationScope
+	index int
+}
+
+// Expand the effective declaration. TFLint merges overrides after its own
+// expansion and can attach an override to just the first instance.
+func (a *expressionReader) instances(attrs hclext.Attributes, fields, space *hclext.Attribute) iter.Seq[resourceInstance] {
+	return func(yield func(resourceInstance) bool) {
+		scoped := iterationScope{"count": {}, "each": {}}
+		dependent := scoped.dependsOn(fields.Expr) || space != nil && scoped.dependsOn(space.Expr)
+		visit := func(scope iterationScope, i int) bool { return yield(resourceInstance{scope, i}) && dependent }
+		if meta := attrs["count"]; meta != nil {
+			if n, ok := instanceCount(a.moduleValue(meta.Expr)); ok {
+				for i := range n {
+					index := cty.NumberIntVal(int64(i))
+					if !visit(iterationScope{"count": cty.ObjectVal(map[string]cty.Value{"index": index})}, i) {
+						break
+					}
+				}
+				return
+			}
+		} else if meta := attrs["for_each"]; meta != nil {
+			v := a.moduleValue(meta.Expr)
+			if knownInstanceKeys(v) {
+				i := 0
+				for it := v.ElementIterator(); it.Next(); {
+					k, elem := it.Element()
+					each := cty.ObjectVal(map[string]cty.Value{"key": k, "value": elem})
+					if !visit(iterationScope{"each": each}, i) {
+						break
+					}
+					i++
+				}
+				return
+			}
+		}
+		// Unknown repetition still permits inspection of the authored body.
+		yield(resourceInstance{index: -1})
+	}
+}
+
+func instanceCount(v cty.Value) (int, bool) {
+	n, err := convert.Convert(v, cty.Number)
+	if err != nil || !n.IsKnown() || n.IsNull() {
+		return 0, false
+	}
+	// Terraform exposes the instance indexes of a sensitive count.
+	n, marks := n.Unmark()
+	delete(marks, tfmarks.Sensitive)
+	if len(marks) != 0 {
+		return 0, false
+	}
+	size, acc := n.AsBigFloat().Int64()
+	return int(size), acc == big.Exact && size >= 0 && int64(int(size)) == size
+}
+
+func knownInstanceKeys(v cty.Value) bool {
+	if !v.IsKnown() || v.IsNull() || v.IsMarked() {
+		return false
+	}
+	t := v.Type()
+	return t.IsObjectType() || t.IsMapType() || t.Equals(cty.Set(cty.String)) && v.IsWhollyKnown() && !v.ContainsMarked()
+}
+
+type boundValue func() cty.Value
+
+func (b boundValue) decoded() boundValue {
+	if b == nil {
+		return nil
+	}
+	return sync.OnceValue(func() cty.Value {
+		v := b()
+		if v == cty.NilVal || !v.IsKnown() || v.IsNull() || v.IsMarked() || v.Type() != cty.String {
+			return cty.NilVal
+		}
+		var decoded ctyjson.SimpleJSONValue
+		if err := decoded.UnmarshalJSON([]byte(v.AsString())); err != nil {
+			return cty.NilVal
+		}
+		return decoded.Value
+	})
+}
+
+func (b boundValue) child(key cty.Value) boundValue {
+	if b == nil {
+		return nil
+	}
+	return func() cty.Value {
+		v := b()
+		if v == cty.NilVal || !v.IsKnown() || v.IsMarked() || v.IsNull() {
+			return cty.NilVal
+		}
+		child, d := hcl.Index(v, key, nil)
+		if d.HasErrors() {
+			return cty.NilVal
+		}
+		return child
+	}
+}
+
+type instanceAttribute struct {
+	at    hcl.Range
+	index int
+}
+
+// Consult the host lazily for opaque computations such as templatefile. Bindings
+// from expanded overrides are ambiguous, so use the effective authored scope there.
+type expandedAttributes struct {
+	reader     *expressionReader
+	cache      map[string]map[instanceAttribute]cty.Value
+	compatible map[hcl.Range]bool
+}
+
+func (b *expandedAttributes) attribute(resource resourceSource, attr *hclext.Attribute, index int) boundValue {
+	if index < 0 {
+		return nil
+	}
+	if isOverrideFile(attr.Expr.Range().Filename) {
+		return nil
+	}
+	return func() cty.Value {
+		if !b.sameRepetition(resource) {
+			return cty.NilVal
+		}
+		if b.cache == nil {
+			b.cache = map[string]map[instanceAttribute]cty.Value{}
+		}
+		values, loaded := b.cache[attr.Name]
+		if !loaded {
+			values = b.load(attr.Name)
+			b.cache[attr.Name] = values
+		}
+		return values[instanceAttribute{attr.Expr.Range(), index}]
+	}
+}
+
+func (b *expandedAttributes) load(name string) map[instanceAttribute]cty.Value {
+	schema := providerArgumentSchema([]hclext.AttributeSchema{{Name: name}})
+	body, err := b.reader.runner.GetResourceContent(resourceName, schema, nil)
+	if err != nil {
+		return nil
+	}
+	values := map[instanceAttribute]cty.Value{}
+	record := func(body *hclext.BodyContent, index int) {
+		attr := body.Attributes[name]
+		if attr == nil {
+			return
+		}
+		if expr, ok := attr.Expr.(*hclext.BoundExpr); ok {
+			values[instanceAttribute{expr.Range(), index}] = expr.Val
+		}
+	}
+	next := map[string]int{}
+	for _, block := range body.Blocks {
+		// Count each instance even when an override hides its primary expression.
+		resource := block.Labels[1]
+		index := next[resource]
+		next[resource]++
+		record(block.Body, index)
+		for _, escaped := range block.Body.Blocks {
+			record(escaped.Body, index)
+		}
+	}
+	return values
+}
+
+// An override of an unrelated argument leaves a primary attribute's binding
+// intact. A replacement repetition is also safe when its original and effective
+// values are wholly known and identical, including for_each values and ordering.
+func (b *expandedAttributes) sameRepetition(resource resourceSource) bool {
+	for _, name := range []string{"count", "for_each"} {
+		meta := resource.effective[name]
+		if meta == nil {
+			continue
+		}
+		// Terraform gives count priority if separate files define both.
+		if !isOverrideFile(meta.Expr.Range().Filename) {
+			return true
+		}
+		if b.compatible == nil {
+			b.compatible = map[hcl.Range]bool{}
+		}
+		at := meta.Expr.Range()
+		if ok, checked := b.compatible[at]; checked {
+			return ok
+		}
+		original := resource.primary[name]
+		ok := false
+		if original != nil {
+			// The superseded expression can fail in a valid effective module.
+			var before cty.Value
+			if err := b.reader.runner.EvaluateExpr(original.Expr, &before, nil); err == nil {
+				after := b.reader.moduleValue(meta.Expr)
+				ok = before.IsWhollyKnown() && after.IsWhollyKnown() && before.RawEquals(after)
+			}
+		}
+		b.compatible[at] = ok
+		return ok
+	}
+	return true
+}
+
+func isOverrideFile(path string) bool {
+	base := strings.TrimSuffix(filepath.Base(path), ".json")
+	return base == "override.tf" || strings.HasSuffix(base, "_override.tf")
+}

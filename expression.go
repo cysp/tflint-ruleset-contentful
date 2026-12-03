@@ -16,6 +16,7 @@ import (
 	"github.com/terraform-linters/tflint-plugin-sdk/tflint"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
+	"github.com/zclconf/go-cty/cty/function"
 	"github.com/zclconf/go-cty/cty/function/stdlib"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 )
@@ -86,10 +87,14 @@ func (v value) placedElement(i int) value {
 }
 
 type expressionReader struct {
-	runner   tflint.Runner
-	locals   map[string]hcl.Expression
-	visiting map[string]bool
-	err      error
+	runner       tflint.Runner
+	scope        iterationScope
+	funcs        map[string]function.Function
+	root         string
+	moduleValues map[hcl.Range]cty.Value
+	locals       map[string]hcl.Expression
+	visiting     map[string]bool
+	err          error
 }
 
 type position int
@@ -136,6 +141,19 @@ func (a *expressionReader) evaluate(e hcl.Expression) cty.Value {
 	if v, d := e.Value(&hcl.EvalContext{}); !d.HasErrors() {
 		return v
 	}
+	if a.scope.dependsOn(e) {
+		// Source tracing probes intermediate expressions. Only the effective
+		// expression can establish an error in the selected instance.
+		v, _ := a.inScope(e, nil)
+		return v
+	}
+	return a.moduleValue(e)
+}
+
+func (a *expressionReader) moduleValue(e hcl.Expression) cty.Value {
+	if v, ok := a.moduleValues[e.Range()]; ok {
+		return v
+	}
 	var v cty.Value
 	if err := a.runner.EvaluateExpr(e, &v, nil); err != nil {
 		if a.err == nil {
@@ -143,6 +161,10 @@ func (a *expressionReader) evaluate(e hcl.Expression) cty.Value {
 		}
 		return cty.DynamicVal
 	}
+	if a.moduleValues == nil {
+		a.moduleValues = map[hcl.Range]cty.Value{}
+	}
+	a.moduleValues[e.Range()] = v
 	return v
 }
 
@@ -160,17 +182,26 @@ func unwrapExpression(e hcl.Expression) hcl.Expression {
 }
 
 func (a *expressionReader) read(e hcl.Expression, p position) value {
+	return a.readBound(e, p, nil)
+}
+
+func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundValue) value {
 	e = unwrapExpression(e)
 	at := origin{Range: e.Range()}
 	if result, ok := a.readLocal(e, p, nil); ok {
 		result.use = &at
 		return result
 	}
+	if n, ok := e.(*hclsyntax.ConditionalExpr); ok {
+		if branch := a.selectedBranch(n, bound); branch != nil {
+			return a.readBound(branch, p, bound)
+		}
+	}
 	if p == encodedRule {
 		if arg := jsonEncodeArgument(e); arg != nil {
-			return a.read(arg, jsonValue)
+			return a.readBound(arg, jsonValue, bound.decoded())
 		}
-		v := a.evaluate(e)
+		v := a.effective(e, bound)
 		if hcljson.IsJSONExpression(e) && !v.IsMarked() && !v.IsKnown() {
 			if partial, ok := partialJSONEncode(e); ok {
 				return fromValue(partial, at, jsonValue)
@@ -201,7 +232,7 @@ func (a *expressionReader) read(e hcl.Expression, p position) value {
 				continue
 			}
 			if child := p.member(key); child != ignored {
-				v := a.read(pair.Value, child)
+				v := a.readBound(pair.Value, child, bound.child(cty.StringVal(key)))
 				v.keyAt = origin{Range: pair.Key.Range()}
 				obj.members[key] = v
 			}
@@ -210,12 +241,12 @@ func (a *expressionReader) read(e hcl.Expression, p position) value {
 	}
 	if exprs, d := hcl.ExprList(e); !d.HasErrors() {
 		list := value{kind: "array", at: at}
-		for _, expr := range exprs {
-			list.elements = append(list.elements, a.read(expr, p.element()))
+		for i, expr := range exprs {
+			list.elements = append(list.elements, a.readBound(expr, p.element(), bound.child(cty.NumberIntVal(int64(i)))))
 		}
 		return list
 	}
-	return fromValue(a.evaluate(e), at, p)
+	return fromValue(a.effective(e, bound), at, p)
 }
 
 // Use TFLint's concat function for conversions and marks. Each result
