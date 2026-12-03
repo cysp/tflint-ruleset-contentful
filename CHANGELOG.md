@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.2.1](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.0...v0.2.1) (2026-12-03)
+
+
+### Features
+
+* evaluate Contentful validations per resource instance ([3b0e28e](https://github.com/cysp/tflint-ruleset-contentful/commit/3b0e28e47fe5984cf004bd0ab7fcdb9ef60aa529))
+* preserve sources and sensitivity across collection conversions ([f9b7243](https://github.com/cysp/tflint-ruleset-contentful/commit/f9b7243790faaf24540fabf1e6a85ad0623461ad))
+* project comprehensions while preserving host-evaluated values ([f572d50](https://github.com/cysp/tflint-ruleset-contentful/commit/f572d50713a69a2e02430f0f9b3c991cc797aebc))
+* retain known validations in Terraform JSON templates ([b4449f1](https://github.com/cysp/tflint-ruleset-contentful/commit/b4449f18d4017e79385ffb6b22ea2c9b1d400eb4))
+* trace authored HCL values through locals, indexes, constructors, and native calls ([6e627c3](https://github.com/cysp/tflint-ruleset-contentful/commit/6e627c39d29aec305b258a8a4354ba583c53795a))
+
+
+### Bug fixes
+
+* attribute computed child-module findings to contributing caller arguments ([6ee1f1d](https://github.com/cysp/tflint-ruleset-contentful/commit/6ee1f1d9f7622e78d8be3b6ce22fb2c7323bdce3))
+* resolve effective resource arguments across Terraform overrides ([cc69fb9](https://github.com/cysp/tflint-ruleset-contentful/commit/cc69fb9fc9612e958f27cad0b8230116c0189160))
+
+
+### Performance
+
+* index native tuple constructors directly ([39f84eb](https://github.com/cysp/tflint-ruleset-contentful/commit/39f84eb0876c9d285f8a83a601027e4f8cda8cbd))
+
 ## [0.2.0](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.1.0...v0.2.0) (2026-12-02)
 
 
