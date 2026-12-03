@@ -80,7 +80,7 @@ type value struct {
 	elements    []value
 	unknownKeys bool
 
-	marked           bool // the collection itself is protected
+	marked           bool // protected, including when an unresolved operation can promote a nested mark
 	partialSetMember bool // may coalesce with another member when its value becomes known
 }
 

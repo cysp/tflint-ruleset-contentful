@@ -1,0 +1,113 @@
+package main
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+)
+
+func (a *expressionReader) readSequenceOperation(call *hclsyntax.FunctionCallExpr, p position, bound boundValue) (value, bool) {
+	name := strings.TrimPrefix(call.Name, "core::")
+	if len(call.Args) != 1 {
+		return value{}, false
+	}
+	host := a.effective(call, bound)
+	if host.IsMarked() {
+		return fromValue(host, origin{Range: call.Range()}, p), true
+	}
+	if host.IsKnown() {
+		return value{}, false
+	}
+	arg := call.Args[0]
+	result := value{kind: "array", at: origin{Range: call.Range()}}
+	// compact and distinct promote marks from any member to the whole list.
+	// An optional member can carry a mark that the unknown host value has lost.
+	if name == "compact" || name == "distinct" {
+		return value{at: result.at, marked: true}, true
+	}
+	if name == "flatten" {
+		result.tuple = true
+		if !a.appendFlattened(&result, arg, p) {
+			return value{at: result.at, marked: true}, true
+		}
+		return result, true
+	}
+
+	input := a.read(arg, p)
+	if input.marked {
+		return input, true
+	}
+	// Ordinary conversion tracing handles known lists and sets. Only their
+	// protection can be recovered here when the host conversion is unknown.
+	if name != "reverse" || input.kind != "array" || input.set {
+		return value{}, false
+	}
+	n := len(input.elements)
+	result.tuple = host.Type().IsTupleType() || host.Type() == cty.DynamicPseudoType && input.tuple
+	for i := n - 1; i >= 0; i-- {
+		result.elements = append(result.elements, input.placedElement(i))
+	}
+	if input.firstGap != nil {
+		result.addGap(n - input.lastGap)
+		result.lastGap = n - *input.firstGap
+	}
+	return result, true
+}
+
+// Flatten only sequence layers. A marked nested collection protects the entire
+// result, whereas a marked scalar protects just its own position. An unknown
+// sequence of leaves can change the length without hiding another collection.
+func (a *expressionReader) appendFlattened(out *value, expr hcl.Expression, p position) bool {
+	raw := a.evaluate(expr)
+	if raw.IsMarked() || raw.IsNull() {
+		return false
+	}
+	if items, diags := hcl.ExprList(expr); !diags.HasErrors() {
+		for _, item := range items {
+			v := a.evaluate(item)
+			typ := v.Type()
+			switch {
+			case !v.IsKnown() && typ == cty.DynamicPseudoType:
+				return false
+			case !v.IsNull() && mayBeSequence(typ):
+				if !a.appendFlattened(out, item, p) {
+					return false
+				}
+			default:
+				out.elements = append(out.elements, a.read(item, p.element()))
+			}
+		}
+		return true
+	}
+
+	typ := raw.Type()
+	switch {
+	case typ.IsTupleType():
+		if slices.ContainsFunc(typ.TupleElementTypes(), mayBeSequence) {
+			return false
+		}
+	case typ.IsListType(), typ.IsSetType():
+		if mayBeSequence(typ.ElementType()) {
+			return false
+		}
+	default:
+		return false
+	}
+	input := a.read(expr, p)
+	if input.marked || input.set && !raw.IsWhollyKnown() {
+		return false
+	}
+	if input.kind == "array" {
+		out.appendSequence(input)
+	} else {
+		out.addGap(len(out.elements))
+	}
+	return true
+}
+
+func mayBeSequence(typ cty.Type) bool {
+	return typ == cty.DynamicPseudoType || typ.IsTupleType() || typ.IsListType() || typ.IsSetType()
+}
