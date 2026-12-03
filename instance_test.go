@@ -46,6 +46,30 @@ resource "contentful_content_type" "models" {
 		lint(t, root)
 	})
 
+	t.Run("collection conversions preserve protection of individual members", func(t *testing.T) {
+		root := fixture(t)
+		writeFile(t, filepath.Join(root, "models.tf"), resource(`for_each = {article = "redacted-control"}`, "[]"))
+		path := filepath.Join(root, "override.tf")
+		const source = `resource "contentful_content_type" "models" {
+  fields = [merge(local.rich_field, {validations = [jsonencode({enabledMarks = [
+    tolist([sensitive(each.value), "listTypo"])[1],
+    tomap({secret = sensitive(each.value), public = "mapTypo"}).public,
+    tolist([sensitive(each.value), "bold"])[0],
+    tomap({secret = sensitive(each.value), public = "bold"}).secret,
+    tolist(toset([sensitive(each.value), "setTypo"]))[0],
+  ]})]})]
+}`
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lintSpans(t, root, "override.tf", source, map[string]string{
+			`unknown enabledMarks value "listTypo"`: `"listTypo"`,
+			`unknown enabledMarks value "mapTypo"`:  `"mapTypo"`,
+		})
+		fixed := replaceOnce(t, source, "listTypo", "italic")
+		writeFile(t, path, replaceOnce(t, fixed, "mapTypo", "bold"))
+		lint(t, root)
+	})
+
 	t.Run("expanded constructor arguments", func(t *testing.T) {
 		root := fixture(t)
 		path := filepath.Join(root, "models.tf")

@@ -3,6 +3,7 @@ package main
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -179,6 +180,11 @@ func (a *expressionReader) readReference(e hcl.Expression, p position, keys []so
 		}
 		return a.readSource(b.source, p, slices.Concat([]sourceStep{step}, steps), b.outer, member.or(bound))
 	}
+	if call, ok := e.(*hclsyntax.FunctionCallExpr); ok {
+		if conversion := a.collectionConversion(call); conversion != nil {
+			return a.readConversion(conversion, call, p, keys, bound)
+		}
+	}
 	if len(keys) == 0 {
 		return value{}, false
 	}
@@ -250,6 +256,121 @@ func (a *expressionReader) keyOrigin(e hcl.Expression) origin {
 		return v.at
 	}
 	return at
+}
+
+// Lists and maps retain their input positions and keys. Sets can reorder or
+// coalesce elements, so only unique, unchanged strings identify input positions.
+type collectionConversion struct {
+	input, output cty.Value
+	setPositions  map[string]int64
+}
+
+func (a *expressionReader) readConversion(c *collectionConversion, call *hclsyntax.FunctionCallExpr, p position, keys []sourceStep, bound boundValue) (value, bool) {
+	arg := call.Args[0]
+	if c.setPositions != nil {
+		if len(keys) == 1 && keys[0].selectKey {
+			name, known := objectKey(keys[0].index)
+			if i, found := c.setPositions[name]; known && found && i >= 0 {
+				return a.readSource(arg, p, []sourceStep{{index: cty.NumberIntVal(i)}}, a.scope, bound)
+			}
+		}
+		return value{}, false
+	}
+	elementType := c.output.Type().ElementType()
+	if len(keys) > 0 {
+		if !keys[0].selectKey {
+			member, diags := hcl.Index(c.input, keys[0].index, nil)
+			if diags.HasErrors() || !member.Type().Equals(elementType) {
+				return value{}, false
+			}
+		}
+		return a.readSource(arg, p, keys, a.scope, bound)
+	}
+	result := a.readBound(arg, p, bound)
+	at := origin{Range: call.Range()}
+	for it := c.input.ElementIterator(); it.Next(); {
+		k, member := it.Element()
+		if member.Type().Equals(elementType) {
+			continue
+		}
+		key, _ := objectKey(k)
+		converted := c.output.Index(k)
+		switch result.kind {
+		case "array":
+			if i, ok := sequenceIndex(k, len(result.elements)); ok {
+				result.elements[i] = fromValue(converted, at.child(key), p.element())
+			}
+		case "object":
+			if pos := p.member(key); pos != ignored {
+				v := fromValue(converted, at.child(key), pos)
+				v.keyAt = result.members[key].keyAt
+				result.members[key] = v
+			}
+		}
+	}
+	return result, true
+}
+
+func (a *expressionReader) collectionConversion(call *hclsyntax.FunctionCallExpr) *collectionConversion {
+	if call.ExpandFinal || len(call.Args) != 1 {
+		return nil
+	}
+	name := strings.TrimPrefix(call.Name, "core::")
+	if name != "tomap" && name != "tolist" && name != "toset" {
+		return nil
+	}
+	if a.scope == nil {
+		if projected, ok := a.conversions[call]; ok {
+			return projected
+		}
+	}
+	input, output := a.evaluate(call.Args[0]), a.evaluate(call)
+	projected := traceConversion(name, input, output)
+	if a.scope == nil {
+		if a.conversions == nil {
+			a.conversions = map[*hclsyntax.FunctionCallExpr]*collectionConversion{}
+		}
+		a.conversions[call] = projected
+	}
+	return projected
+}
+
+func traceConversion(name string, input, output cty.Value) *collectionConversion {
+	if !input.IsKnown() || input.IsNull() || input.IsMarked() || !output.IsKnown() || output.IsNull() || output.IsMarked() {
+		return nil
+	}
+	source, target := input.Type(), output.Type()
+	projection := &collectionConversion{input: input, output: output}
+	switch name {
+	case "tomap":
+		if !source.IsMapType() && !source.IsObjectType() || !target.IsMapType() {
+			return nil
+		}
+		return projection
+	case "tolist":
+		if !source.IsTupleType() && !source.IsListType() || !target.IsListType() {
+			return nil
+		}
+		return projection
+	}
+	if !source.IsTupleType() && !source.IsListType() || !target.Equals(cty.Set(cty.String)) {
+		return nil
+	}
+	projection.setPositions = map[string]int64{}
+	for it := input.ElementIterator(); it.Next(); {
+		k, v := it.Element()
+		converted, err := convert.Convert(v, target.ElementType())
+		if err != nil || !converted.IsKnown() || converted.IsNull() || converted.IsMarked() {
+			return nil
+		}
+		key := converted.AsString()
+		index, _ := k.AsBigFloat().Int64()
+		if _, exists := projection.setPositions[key]; exists || !v.Type().Equals(target.ElementType()) {
+			index = -1
+		}
+		projection.setPositions[key] = index
+	}
+	return projection
 }
 
 func traversalKeys(tr hcl.Traversal) []sourceStep {

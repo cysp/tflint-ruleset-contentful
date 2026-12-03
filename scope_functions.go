@@ -15,6 +15,7 @@ import (
 	tfmarks "github.com/terraform-linters/tflint-plugin-sdk/terraform/lang/marks"
 	"github.com/terraform-linters/tflint-plugin-sdk/tflint"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 	"github.com/zclconf/go-cty/cty/function"
 	"github.com/zclconf/go-cty/cty/function/stdlib"
 )
@@ -113,15 +114,31 @@ var pureFunctions = func() map[string]function.Function {
 		"tostring":        stdlib.MakeToFunc(cty.String),
 		"tonumber":        stdlib.MakeToFunc(cty.Number),
 		"tobool":          stdlib.MakeToFunc(cty.Bool),
-		"tolist":          stdlib.MakeToFunc(cty.List(cty.DynamicPseudoType)),
-		"toset":           stdlib.MakeToFunc(cty.Set(cty.DynamicPseudoType)),
-		"tomap":           stdlib.MakeToFunc(cty.Map(cty.DynamicPseudoType)),
+		"tolist":          collectionToFunc(cty.List(cty.DynamicPseudoType)),
+		"toset":           collectionToFunc(cty.Set(cty.DynamicPseudoType)),
+		"tomap":           collectionToFunc(cty.Map(cty.DynamicPseudoType)),
 	}
 	for k, v := range maps.Clone(f) {
 		f["core::"+k] = v
 	}
 	return f
 }()
+
+// Terraform lets cty convert marked elements in place. MakeToFunc otherwise
+// collects their marks and applies them to the entire return value.
+func collectionToFunc(target cty.Type) function.Function {
+	conversion := stdlib.MakeToFunc(target)
+	params := conversion.Params()
+	params[0].AllowMarked = true
+	params[0].AllowUnknown = true
+	return function.New(&function.Spec{
+		Params: params,
+		Type:   conversion.ReturnTypeForValues,
+		Impl: func(args []cty.Value, resultType cty.Type) (cty.Value, error) {
+			return convert.Convert(args[0], resultType)
+		},
+	})
+}
 
 // A missing implementation is not a Terraform evaluation error. In particular,
 // try and can must not select a fallback merely because the host could not
