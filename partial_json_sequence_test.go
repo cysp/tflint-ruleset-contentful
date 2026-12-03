@@ -22,6 +22,55 @@ locals {
 	const first = "jsonencode({size={min=8,max=2}})"
 	const second = "jsonencode({size={min=9,max=2}})"
 	const issue = "size.max must be at least min"
+	t.Run("known total resolves both gap lengths", func(t *testing.T) {
+		root := fixture(t)
+		writeFile(t, filepath.Join(root, "rules.tf"), defs+`
+variable "other" { type=bool }
+variable "note" { type=string }
+`)
+		const rules = "concat(" + prefix + ",[jsonencode({size={min=8,max=2},message=var.note})],var.other ? [local.good] : [])"
+		src, span := writeJSONRules(t, root, rules)
+		command(t, root, 0, "terraform", "validate")
+		for _, tc := range []struct{ binding, index string }{{"false", "0"}, {"true", "1"}} {
+			t.Run(tc.binding, func(t *testing.T) {
+				t.Setenv("TF_VAR_pick", tc.binding)
+				t.Setenv("TF_VAR_other", tc.binding)
+				lintSpans(t, root, "model.tf.json", src, map[string]string{issue + ` (at "/` + tc.index + `/size/max")`: span})
+				writeJSONRules(t, root, strings.Replace(rules, "min=8", "min=1", 1))
+				lint(t, root)
+				writeJSONRules(t, root, rules)
+			})
+		}
+	})
+	t.Run("known length with an unknown encoded rule", func(t *testing.T) {
+		root := fixture(t)
+		writeFile(t, filepath.Join(root, "rules.tf"), defs+`variable "note" { type = string }`+"\n")
+		const rule = "jsonencode({size={min=8,max=2},message=var.note})"
+		// The known prefix supplies an independent selector error when enabled.
+		const enabled = `var.pick ? [jsonencode({range={min=1}})] : []`
+		const rules = "concat(" + enabled + ",[" + rule + "])"
+		src, span := writeJSONRules(t, root, rules)
+		command(t, root, 0, "terraform", "validate")
+		column := strings.Index("${"+rules, "max=2") + len("max=") + 1
+		lintSpans(t, root, "model.tf.json", src, map[string]string{fmt.Sprintf("%s (template line 1, column %d)", issue, column): span})
+		for _, pick := range []string{"false", "true"} {
+			t.Run(pick, func(t *testing.T) {
+				t.Setenv("TF_VAR_pick", pick)
+				want := map[string]string{issue + ` (at "/0/size/max")`: span}
+				if pick == "true" {
+					want = map[string]string{
+						"range does not apply to Symbol" + ` (at "/0/range")`: span,
+						issue + ` (at "/1/size/max")`:                         span,
+					}
+				}
+				lintSpans(t, root, "model.tf.json", src, want)
+				t.Setenv("TF_VAR_note", "note")
+				lintSpans(t, root, "model.tf.json", src, want)
+			})
+		}
+		t.Setenv("TF_VAR_note", "note")
+		lintSpans(t, root, "model.tf.json", src, map[string]string{fmt.Sprintf("%s (template line 1, column %d)", issue, column): span})
+	})
 	t.Run("protected inline operands", func(t *testing.T) {
 		root := fixture(t)
 		writeFile(t, filepath.Join(root, "rules.tf"), defs)
