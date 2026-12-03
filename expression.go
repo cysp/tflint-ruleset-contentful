@@ -412,6 +412,13 @@ type sourceStep struct {
 }
 
 func (a *expressionReader) selectExpression(e hcl.Expression, step sourceStep) (selected hcl.Expression, marked bool) {
+	// ExprList copies an entire native tuple for each selected instance.
+	if tuple, ok := e.(*hclsyntax.TupleConsExpr); ok {
+		if i, ok := sequenceIndex(step.index, len(tuple.Exprs)); ok && !step.selectKey {
+			return tuple.Exprs[i], false
+		}
+		return nil, false
+	}
 	members, cached := a.objectSources[e]
 	if !cached || a.scope != nil {
 		pairs, diags := hcl.ExprMap(e)
