@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/hashicorp/hcl/v2"
 )
 
 type fieldContext struct {
@@ -43,20 +45,23 @@ func contains(words, s string) bool { return slices.Contains(strings.Fields(word
 
 type issue struct {
 	message string
-	at      origin
-}
-
-func (i issue) description() string {
-	if i.at.path != "" {
-		return fmt.Sprintf("%s (at %q)", i.message, i.at.path)
-	}
-	return i.message
+	at      hcl.Range
 }
 
 type diagnostics []issue
 
 func (d *diagnostics) report(at origin, format string, args ...any) {
-	*d = append(*d, issue{fmt.Sprintf(format, args...), at})
+	message := fmt.Sprintf(format, args...)
+	if at.path != "" {
+		message = fmt.Sprintf("%s (at %q)", message, at.path)
+	}
+	if at.inputs == nil {
+		*d = append(*d, issue{message, at.Range})
+		return
+	}
+	for _, input := range at.inputs {
+		*d = append(*d, issue{message, input})
+	}
 }
 
 func (a *diagnostics) checkField(field value, spaceID func() string) {

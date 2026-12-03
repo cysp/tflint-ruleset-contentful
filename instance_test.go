@@ -119,6 +119,68 @@ resource "contentful_content_type" "models" {
 			})
 		}
 	})
+	t.Run("caller supplies a computed comprehension value", func(t *testing.T) {
+		root := fixture(t)
+		child := filepath.Join(root, "child")
+		if err := os.Mkdir(child, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		const inputs = `terraform {
+  required_providers { cms = {source = "cysp/contentful"} }
+}
+variable "marks" { type = map(string) }
+variable "other" { type = map(string) }
+variable "title" { type = string }
+locals {
+  mark_input = var.marks
+  labels = local.mark_input
+}
+`
+		const fields = `[for key in ["body"] : {
+    id = key, name = var.title, type = "RichText", required = false, localized = false,
+    validations = [jsonencode({enabledMarks = [
+      key == "body" ? lookup(local.labels, key, "bold") : lookup(var.other, key, "bold")
+    ]})]
+  }]`
+		childPath := filepath.Join(child, "main.tf")
+		childSource := inputs + replaceOnce(t, resource("", fields), "cms.editor", "cms")
+		writeFile(t, childPath, childSource)
+		const marks = `{body = "callerTypo"}`
+		const caller = `module "model" {
+  source = "./child"
+  providers = {cms = cms.editor}
+  marks = ` + marks + `
+  other = {body = "unselectedTypo"}
+  title = "Body"
+}`
+		path := filepath.Join(root, "main.tf")
+		writeFile(t, path, caller)
+		config := filepath.Join(root, ".tflint.hcl")
+		writeFile(t, config, readFile(t, config)+"\n"+`config { call_module_type = "local" }`)
+		command(t, root, 0, "terraform", "get")
+		command(t, root, 0, "terraform", "validate")
+		t.Run("selected alias", func(t *testing.T) {
+			issues := lint(t, root, `unknown enabledMarks value "callerTypo"`)
+			checkSpan(t, issues[0].Range, "main.tf", caller, marks)
+			writeFile(t, path, replaceOnce(t, caller, "callerTypo", "italic"))
+			lint(t, root)
+		})
+		t.Run("two contributing inputs", func(t *testing.T) {
+			const choice = `key == "body" ? lookup(local.labels, key, "bold") : lookup(var.other, key, "bold")`
+			writeFile(t, childPath, replaceOnce(t, childSource, choice, `format("%s%s", var.marks[key], var.other[key])`))
+			const prefix = `{body = "ital"}`
+			const suffix = `{body = "yc"}`
+			source := replaceOnce(t, replaceOnce(t, caller, marks, prefix), `{body = "unselectedTypo"}`, suffix)
+			writeFile(t, path, source)
+			command(t, root, 0, "terraform", "validate")
+			const mistake = `unknown enabledMarks value "italyc"`
+			issues := lint(t, root, mistake, mistake)
+			checkSpan(t, issues[0].Range, "main.tf", source, prefix)
+			checkSpan(t, issues[1].Range, "main.tf", source, suffix)
+			writeFile(t, path, replaceOnce(t, source, suffix, `{body = "ic"}`))
+			lint(t, root)
+		})
+	})
 	t.Run("invalid index in effective instance", func(t *testing.T) {
 		root := fixture(t)
 		path := filepath.Join(root, "models.tf")
