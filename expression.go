@@ -87,14 +87,15 @@ func (v value) placedElement(i int) value {
 }
 
 type expressionReader struct {
-	runner       tflint.Runner
-	scope        iterationScope
-	funcs        map[string]function.Function
-	root         string
-	moduleValues map[hcl.Range]cty.Value
-	locals       map[string]hcl.Expression
-	visiting     map[string]bool
-	err          error
+	objectSources map[hcl.Expression]map[string]hcl.KeyValuePair
+	runner        tflint.Runner
+	scope         iterationScope
+	funcs         map[string]function.Function
+	root          string
+	moduleValues  map[hcl.Range]cty.Value
+	locals        map[string]hcl.Expression
+	visiting      map[string]bool
+	err           error
 }
 
 type position int
@@ -188,14 +189,22 @@ func (a *expressionReader) read(e hcl.Expression, p position) value {
 func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundValue) value {
 	e = unwrapExpression(e)
 	at := origin{Range: e.Range()}
-	if result, ok := a.readLocal(e, p, nil); ok {
-		result.use = &at
+	if result, ok := a.readReference(e, p, nil, bound); ok {
+		// Iterator references transport a different authored source on each
+		// iteration. Keep its placement when the same reference is reused.
+		if !a.scope.dependsOn(e) {
+			result.use = &at
+		}
 		return result
+	}
+	if call := nativeCall(e, "merge"); call != nil && p != encodedRule {
+		return a.readMerge(call, p, bound)
 	}
 	if n, ok := e.(*hclsyntax.ConditionalExpr); ok {
 		if branch := a.selectedBranch(n, bound); branch != nil {
 			return a.readBound(branch, p, bound)
 		}
+
 	}
 	if p == encodedRule {
 		if arg := jsonEncodeArgument(e); arg != nil {
@@ -209,10 +218,8 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 		}
 		return fromValue(v, at, p)
 	}
-	if p == validationList {
-		if call := nativeCall(e, "concat"); call != nil {
-			return a.readValidationConcat(call, at)
-		}
+	if call := nativeCall(e, "concat"); call != nil {
+		return a.readConcat(call, p, bound)
 	}
 	if pairs, d := hcl.ExprMap(e); !d.HasErrors() {
 		keys := a.unmarkedKeys(pairs)
@@ -233,7 +240,7 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 			}
 			if child := p.member(key); child != ignored {
 				v := a.readBound(pair.Value, child, bound.child(cty.StringVal(key)))
-				v.keyAt = origin{Range: pair.Key.Range()}
+				v.keyAt = a.keyOrigin(pair.Key)
 				obj.members[key] = v
 			}
 		}
@@ -249,29 +256,41 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 	return fromValue(a.effective(e, bound), at, p)
 }
 
-// Use TFLint's concat function for conversions and marks. Each result
-// element belongs to one argument, even when TFLint traces it to a module caller.
-func (a *expressionReader) readValidationConcat(call *hclsyntax.FunctionCallExpr, at origin) value {
+// concat may convert an element. Trace through its argument only when the
+// element retains its type. Keep its argument range for caller-supplied lists.
+func (a *expressionReader) readConcat(call *hclsyntax.FunctionCallExpr, p position, bound boundValue) value {
+	at := origin{Range: call.Range()}
 	args := make([]cty.Value, len(call.Args))
 	for i, arg := range call.Args {
 		args[i] = a.evaluate(arg)
 	}
 	result, err := stdlib.Concat(args...)
-	if err != nil {
-		return fromValue(a.evaluate(call), at, validationList)
+	if err != nil || !result.IsKnown() {
+		return fromValue(a.effective(call, bound), at, p)
 	}
-	if result.IsMarked() || !result.IsKnown() {
+	if result.IsMarked() {
 		return value{at: at}
 	}
-
 	list := value{kind: "array", at: at}
 	elements := result.ElementIterator()
+	offset := 0
 	for i, arg := range args {
 		source := origin{Range: call.Args[i].Range()}
-		for j := range arg.LengthInt() {
+		end := offset + arg.LengthInt()
+		input := a.readBound(call.Args[i], p, bound.slice(offset, end))
+		offset = end
+		j := 0
+		for it := arg.ElementIterator(); it.Next(); {
+			_, original := it.Element()
 			elements.Next()
 			_, element := elements.Element()
-			list.elements = append(list.elements, fromValue(element, source.child(strconv.Itoa(j)), encodedRule))
+
+			if len(input.elements) == arg.LengthInt() && original.Type().Equals(element.Type()) {
+				list.elements = append(list.elements, input.placedElement(j))
+			} else {
+				list.elements = append(list.elements, fromValue(element, source.child(strconv.Itoa(j)), p.element()))
+			}
+			j++
 		}
 	}
 	return list
@@ -301,10 +320,23 @@ func partialJSONEncode(e hcl.Expression) (cty.Value, bool) {
 
 func nativeCall(e hcl.Expression, name string) *hclsyntax.FunctionCallExpr {
 	call, ok := e.(*hclsyntax.FunctionCallExpr)
-	if !ok || call.ExpandFinal || strings.TrimPrefix(call.Name, "core::") != name {
+	if !ok || strings.TrimPrefix(call.Name, "core::") != name {
 		return nil
 	}
-	return call
+	if !call.ExpandFinal {
+		return call
+	}
+	// A tuple constructor supplies one authored expression per argument.
+	// An opaque expanded collection still needs host evaluation.
+	last := len(call.Args) - 1
+	tuple, ok := unwrapExpression(call.Args[last]).(*hclsyntax.TupleConsExpr)
+	if !ok {
+		return nil
+	}
+	expanded := *call
+	expanded.Args = slices.Concat(call.Args[:last], tuple.Exprs)
+	expanded.ExpandFinal = false
+	return &expanded
 }
 
 func jsonEncodeArgument(e hcl.Expression) hcl.Expression {
@@ -312,58 +344,6 @@ func jsonEncodeArgument(e hcl.Expression) hcl.Expression {
 		return call.Args[0]
 	}
 	return nil
-}
-
-// Follow statically selected members to their authored expression. Evaluating
-// the entire jsonencode would hide known children when any one is unknown.
-func (a *expressionReader) readLocal(e hcl.Expression, p position, remaining hcl.Traversal) (value, bool) {
-	e = unwrapExpression(e)
-	if hcljson.IsJSONExpression(e) {
-		return value{}, false
-	}
-	if rel, ok := e.(*hclsyntax.RelativeTraversalExpr); ok {
-		return a.readLocal(rel.Source, p, slices.Concat(rel.Traversal, remaining))
-	}
-	tr, d := hcl.AbsTraversalForExpr(e)
-	if d.HasErrors() || len(tr) < 2 || tr.RootName() != "local" {
-		return value{}, false
-	}
-	name, ok := tr[1].(hcl.TraverseAttr)
-	if !ok || a.locals[name.Name] == nil {
-		return value{}, false
-	}
-	if a.visiting[name.Name] {
-		return value{at: origin{Range: e.Range()}}, true
-	}
-	if a.visiting == nil {
-		a.visiting = map[string]bool{}
-	}
-	a.visiting[name.Name] = true
-	defer delete(a.visiting, name.Name)
-
-	def := a.locals[name.Name]
-	steps := slices.Concat(tr[2:], remaining)
-	for i, step := range steps {
-		var key cty.Value
-		switch step := step.(type) {
-		case hcl.TraverseAttr:
-			key = cty.StringVal(step.Name)
-		case hcl.TraverseIndex:
-			key = step.Key
-		default:
-			return value{}, false
-		}
-		next, marked := a.selectExpression(unwrapExpression(def), key)
-		if marked {
-			return value{at: origin{Range: e.Range()}}, true
-		}
-		if next == nil {
-			// A local alias may supply the constructor for the remaining steps.
-			return a.readLocal(def, p, steps[i:])
-		}
-		def = next
-	}
-	return a.read(def, p), true
 }
 
 // HCL object constructors convert primitive keys to strings.
@@ -391,36 +371,66 @@ func (a *expressionReader) unmarkedKeys(pairs []hcl.KeyValuePair) []cty.Value {
 	return keys
 }
 
-func (a *expressionReader) selectExpression(e hcl.Expression, key cty.Value) (selected hcl.Expression, marked bool) {
-	if pairs, d := hcl.ExprMap(e); !d.HasErrors() {
-		keys := a.unmarkedKeys(pairs)
-		if keys == nil {
-			return nil, true
-		}
-		wanted, ok := objectKey(key)
-		if !ok {
+// A key and its value are independently authored expressions in an HCL object.
+type sourceStep struct {
+	index     cty.Value
+	selectKey bool
+}
+
+func (a *expressionReader) selectExpression(e hcl.Expression, step sourceStep) (selected hcl.Expression, marked bool) {
+	members, cached := a.objectSources[e]
+	if !cached || a.scope != nil {
+		pairs, diags := hcl.ExprMap(e)
+		if diags.HasErrors() {
+			if elements, d := hcl.ExprList(e); !d.HasErrors() && !step.selectKey {
+				if i, ok := sequenceIndex(step.index, len(elements)); ok {
+					return elements[i], false
+				}
+			}
 			return nil, false
 		}
-		for i, pair := range slices.Backward(pairs) {
-			name, known := objectKey(keys[i])
-			if !known {
-				return nil, false
+		members = map[string]hcl.KeyValuePair{}
+		for _, pair := range pairs {
+			k := a.evaluate(pair.Key)
+			if k.IsMarked() {
+				members = nil
+				break
 			}
-			if name == wanted {
-				return pair.Value, false
+			if name, known := objectKey(k); known {
+				members[name] = pair
+			} else {
+				// This key may overwrite any earlier member.
+				clear(members)
 			}
 		}
-	} else if elements, d := hcl.ExprList(e); !d.HasErrors() {
-		number, err := convert.Convert(key, cty.Number)
-		if err != nil || number.IsNull() || !number.IsKnown() {
-			return nil, false
-		}
-		index, acc := number.AsBigFloat().Int64()
-		if acc == big.Exact && index >= 0 && index < int64(len(elements)) {
-			return elements[index], false
+		if a.scope == nil {
+			if a.objectSources == nil {
+				a.objectSources = map[hcl.Expression]map[string]hcl.KeyValuePair{}
+			}
+			a.objectSources[e] = members
 		}
 	}
-	return nil, false
+	if members == nil {
+		return nil, true
+	}
+	name, ok := objectKey(step.index)
+	if !ok {
+		return nil, false
+	}
+	member := members[name]
+	if step.selectKey {
+		return member.Key, false
+	}
+	return member.Value, false
+}
+
+func sequenceIndex(key cty.Value, length int) (int, bool) {
+	number, err := convert.Convert(key, cty.Number)
+	if err != nil || number.IsMarked() || number.IsNull() || !number.IsKnown() {
+		return 0, false
+	}
+	i, acc := number.AsBigFloat().Int64()
+	return int(i), acc == big.Exact && i >= 0 && i < int64(length)
 }
 
 func fromValue(v cty.Value, at origin, p position) value {
