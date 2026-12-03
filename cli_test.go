@@ -475,6 +475,7 @@ resource "contentful_content_type" "optional" {
 		}
 	})
 
+	t.Run("escaped arguments", testEscapedArguments)
 	t.Run("resource node sources", testResourceNodeSources)
 	t.Run("portal and Terraform JSON", testPortal)
 	t.Run("companion plugin", func(t *testing.T) {
