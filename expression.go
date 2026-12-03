@@ -155,6 +155,7 @@ const (
 	validationList
 	encodedRule
 	ignored
+	spaceIDAttribute
 )
 
 func (p position) element() position {
@@ -557,6 +558,13 @@ func fromValue(v cty.Value, at origin, p position) value {
 	n := value{at: at, marked: v.IsMarked()}
 	if n.marked || !v.IsKnown() {
 		return n
+	}
+	if p == spaceIDAttribute {
+		var err error
+		v, err = convert.Convert(v, cty.String)
+		if err != nil {
+			return n
+		}
 	}
 	if p == encodedRule {
 		// Terraform owns the outer attribute type.

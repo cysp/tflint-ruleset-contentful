@@ -71,7 +71,7 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 				if space == nil {
 					return ""
 				}
-				return reader.readBound(space.Expr, jsonValue, bindings.attribute(resource, space, instance.index)).str
+				return reader.readBound(space.Expr, spaceIDAttribute, bindings.attribute(resource, space, instance.index)).str
 			})
 			var instanceFindings diagnostics
 			for i := range list.elements {
