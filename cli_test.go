@@ -211,6 +211,7 @@ func TestTFLint(t *testing.T) {
 
 	t.Run("module validation lists", testModuleValidationLists)
 	t.Run("partial sequences", testPartialSequences)
+	t.Run("sequence operations", testSequenceOperations)
 	t.Run("validation use sites", testValidationUseSites)
 	t.Run("bound and source use sites", testBoundAndSourceUseSites)
 	t.Run("shared local", func(t *testing.T) {

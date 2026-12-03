@@ -54,8 +54,8 @@ func (a *expressionReader) readSequenceSelection(expr *hclsyntax.FunctionCallExp
 	} else {
 		result, ok = a.readSequenceCall(expr, p, nil)
 	}
-	if !ok {
-		return value{}, false
+	if !ok || result.marked {
+		return result, ok
 	}
 	for _, key := range keys {
 		switch result.kind {
@@ -93,7 +93,7 @@ type sequenceProjection struct {
 
 func sequenceConstructor(expr *hclsyntax.FunctionCallExpr) bool {
 	switch strings.TrimPrefix(expr.Name, "core::") {
-	case "concat", "slice":
+	case "concat", "slice", "reverse", "flatten", "compact", "distinct", "tolist", "toset":
 		return true
 	default:
 		return false
@@ -129,6 +129,8 @@ func (a *expressionReader) readSequenceCall(e hcl.Expression, p position, bound 
 			return value{}, false
 		}
 		result, ok = a.readSlice(call, p)
+	default:
+		result, ok = a.readSequenceOperation(call, p, bound)
 	}
 	if ok && cache {
 		if a.sequences == nil {
@@ -143,11 +145,14 @@ func (a *expressionReader) readElement(call *hclsyntax.FunctionCallExpr, p posit
 	if len(call.Args) != 2 || !a.needsSequenceProjection(call) {
 		return value{}, false
 	}
+	seq := a.read(call.Args[0], selectedPosition{child: p})
+	if seq.marked {
+		return seq, true
+	}
 	index, ok := integerIndex(a.evaluate(call.Args[1]))
 	if !ok {
 		return value{}, false
 	}
-	seq := a.read(call.Args[0], selectedPosition{child: p})
 	i, ok := seq.elementIndex(index)
 	if !ok {
 		return value{}, false
@@ -159,12 +164,15 @@ func (a *expressionReader) readSlice(call *hclsyntax.FunctionCallExpr, p positio
 	if len(call.Args) != 3 || !a.needsSequenceProjection(call) {
 		return value{}, false
 	}
+	seq := a.read(call.Args[0], p)
+	if seq.marked {
+		return seq, true
+	}
 	start, lo := integerIndex(a.evaluate(call.Args[1]))
 	end, hi := integerIndex(a.evaluate(call.Args[2]))
 	if !lo || !hi || start < 0 || end < start {
 		return value{}, false
 	}
-	seq := a.read(call.Args[0], p)
 	if seq.kind != "array" || seq.set || end > len(seq.elements) {
 		return value{}, false
 	}
@@ -182,7 +190,7 @@ func (a *expressionReader) readSlice(call *hclsyntax.FunctionCallExpr, p positio
 func (a *expressionReader) needsSequenceProjection(call *hclsyntax.FunctionCallExpr) bool {
 	v := a.evaluate(call.Args[0])
 	ty := v.Type()
-	return !v.IsWhollyKnown() && !v.IsMarked() && !v.IsNull() &&
+	return !v.IsWhollyKnown() && !v.IsNull() &&
 		(ty.IsTupleType() || ty.IsListType() || ty == cty.DynamicPseudoType)
 }
 
