@@ -4,6 +4,7 @@ package main
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -21,7 +22,8 @@ locals {
   grouped = {for r in local.rows : r.k => r.v... if r.keep}
 }
 `
-	base := readFile(t, path) + defs
+	fixtureSource := readFile(t, path)
+	base := fixtureSource + defs
 	for _, tc := range []struct{ name, expr string }{
 		{"full splat", "local.kept[*].v"},
 		{"selected group", "local.grouped[\"s\"]"},
@@ -44,6 +46,124 @@ locals {
 			lint(t, root, "size.max must be at least min")
 		})
 	}
+
+	t.Run("host resolves grouped filter", func(t *testing.T) {
+		const defs = `
+variable "prefix" { type=string }
+locals {
+  good=jsonencode({size={min=1,max=2}})
+  bad=jsonencode({size={min=8,max=2}})
+  rows=[{v=local.good,force=true,word="other"},{v=local.bad,force=false,word="visible"}]
+  grouped={for r in local.rows:"s"=>r.v... if r.force ? true : startswith(r.word,var.prefix)}
+}
+`
+		source := replaceOnce(t, fixtureSource, title, "local.grouped.s") + defs
+		for _, partial := range []bool{false, true} {
+			name := "whole"
+			if partial {
+				name = "partial"
+			}
+			t.Run(name, func(t *testing.T) {
+				src := source
+				if partial {
+					src = replaceOnce(t, src, "good=jsonencode({size={min=1,max=2}})", "good=jsonencode({size={min=1,max=2},message=var.mark})")
+				}
+				writeFile(t, path, src)
+				command(t, root, 0, "terraform", "validate")
+				lint(t, root)
+				t.Setenv("TF_VAR_prefix", "hid")
+				lint(t, root)
+				t.Setenv("TF_VAR_prefix", "vis")
+				lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
+				writeFile(t, path, replaceOnce(t, src, "min=8,max=2", "min=1,max=2"))
+				lint(t, root)
+			})
+		}
+		t.Run("host slot and predicate protection", func(t *testing.T) {
+			src := source
+			t.Setenv("TF_VAR_prefix", "vis")
+			writeFile(t, path, replaceOnce(t, src, "bad=jsonencode({size={min=8,max=2}})", "bad=jsonencode({size={min=8,max=2},message=var.secret})"))
+			lint(t, root)
+			writeFile(t, path, replaceOnce(t, src, "r.word,var.prefix", "r.word,sensitive(var.prefix)"))
+			lint(t, root)
+		})
+		t.Run("intermediate group length", func(t *testing.T) {
+			src := source
+			src = replaceOnce(t, src, `word="visible"}]`, `word="visible"},{v=local.good,force=false,word="hidden"}]`)
+			writeFile(t, path, src)
+			lint(t, root)
+			t.Setenv("TF_VAR_prefix", "hid")
+			lint(t, root)
+			t.Setenv("TF_VAR_prefix", "vis")
+			lint(t, root, "size.max must be at least min")
+			writeFile(t, path, replaceOnce(t, src, "min=8,max=2", "min=1,max=2"))
+			lint(t, root)
+		})
+	})
+	t.Run("flattened groups retain independent placements", func(t *testing.T) {
+		src := replaceOnce(t, base, "min=8,max=2", "min=8")
+		src = replaceOnce(t, src, "bad = jsonencode({size=", "bad = jsonencode({range=")
+		src = replaceOnce(t, src, "good = jsonencode({size={min=1,max=2}})", "good = jsonencode({unique=true})")
+		writeFile(t, path, src)
+		const expr = "flatten(values(local.grouped))"
+		const fields = `resource "contentful_content_type" "article" {
+  fields=[
+    {id="one",name="One",type="Symbol",required=true,localized=false,validations=RULES},
+    {id="two",name="Two",type="Symbol",required=true,localized=false,validations=RULES},
+  ]
+}
+`
+		override := filepath.Join(root, "override.tf")
+		body := strings.ReplaceAll(fields, "RULES", expr)
+		writeFile(t, override, body)
+		t.Cleanup(func() { writeFile(t, override, "") })
+		const msg = "range does not apply to Symbol"
+		found := lint(t, root, msg, msg)
+		for _, issue := range found {
+			checkSpan(t, issue.Range, "override.tf", body, expr)
+		}
+		if found[0].Range == found[1].Range {
+			t.Fatal("independent use sites share one location")
+		}
+		body = replaceOnce(t, body, `name="One",type="Symbol"`, `name="One",type="Number"`)
+		writeFile(t, override, body)
+		remaining := lint(t, root, msg)
+		if remaining[0].Range.Start.Line != 4 {
+			t.Fatalf("remaining finding: %+v", remaining)
+		}
+		writeFile(t, override, strings.ReplaceAll(body, `type="Symbol"`, `type="Number"`))
+		lint(t, root)
+		// Both bad selectors move after the optional prefix. Their absolute
+		// positions are unknown; the source and use identify each repair.
+		body = strings.ReplaceAll(fields, "RULES", expr)
+		writeFile(t, override, body)
+		src = replaceOnce(t, src, `{v=local.bad, k="s", keep=true}]`, `{v=local.bad, k="s", keep=true},{v=local.second,k="s",keep=true}]`)
+		src += "\nlocals { second=jsonencode({range={min=9}}) }\n"
+		writeFile(t, path, src)
+		all := lint(t, root, msg, msg, msg, msg)
+		unrepaired := map[issue]bool{}
+		for _, finding := range all {
+			checkSpan(t, finding.Range, "override.tf", body, expr)
+			unrepaired[issue{finding.Message, finding.Range}] = true
+		}
+		for _, part := range []string{"range={min=8}", "range={min=9}"} {
+			repaired := replaceOnce(t, src, part, "unique=true")
+			writeFile(t, path, repaired)
+			remaining := lint(t, root, msg, msg)
+			if remaining[0].Range == remaining[1].Range {
+				t.Fatal("remaining selector must retain both placements")
+			}
+			for _, finding := range remaining {
+				id := issue{finding.Message, finding.Range}
+				if !unrepaired[id] {
+					t.Fatalf("unexpected identity after repairing %s: %+v", part, finding)
+				}
+				delete(unrepaired, id)
+			}
+		}
+		writeFile(t, path, replaceOnce(t, replaceOnce(t, src, "range={min=8}", "unique=true"), "range={min=9}", "unique=true"))
+		lint(t, root)
+	})
 
 	t.Run("optional position", func(t *testing.T) {
 		for _, expr := range []string{"(local.kept[*].v)[0]", "local.grouped.s[0]", "flatten(values(local.grouped))[0]"} {
