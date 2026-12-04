@@ -50,8 +50,7 @@ func (a *expressionReader) readCoalescelist(call *hclsyntax.FunctionCallExpr, p 
 			return value{at: at, marked: true}, true
 		}
 		if input.kind != "array" || input.set || len(input.elements) == 0 {
-			// An earlier sequence of unknown length can win or fall through.
-			return value{}, false
+			return a.commonCoalescelist(call, args, p)
 		}
 		winner = input
 	}

@@ -207,6 +207,26 @@ func (a *expressionReader) collectInputs(scope iterationScope, e hcl.Expression,
 	}
 }
 
+// A bare local alias retains its definition in module scope. Iterator bindings
+// at the use cannot capture references inside the definition.
+func (a *expressionReader) localDefinition(e hcl.Expression) (hcl.Expression, iterationScope) {
+	scope := a.scope
+	seen := map[string]bool{}
+	for {
+		e = unwrapExpression(e)
+		tr, diags := hcl.AbsTraversalForExpr(e)
+		if _, shadowed := scope["local"]; shadowed || diags.HasErrors() || len(tr) != 2 || tr.RootName() != "local" {
+			return e, scope
+		}
+		name, ok := tr[1].(hcl.TraverseAttr)
+		if !ok || seen[name.Name] || a.locals[name.Name] == nil {
+			return e, scope
+		}
+		seen[name.Name] = true
+		e, scope = a.locals[name.Name], nil
+	}
+}
+
 func (a *expressionReader) readReference(e hcl.Expression, p position, keys []sourceStep, bound boundValue) (value, bool) {
 	e = unwrapExpression(e)
 	if hcljson.IsJSONExpression(e) {
