@@ -266,6 +266,9 @@ func (a *expressionReader) readReference(e hcl.Expression, p position, keys []so
 			defer delete(a.visiting, name)
 			return a.readSource(a.locals[name], p, steps[1:], nil, bound)
 		}
+		if iter && b.witness != nil && len(steps) == 0 {
+			return fromValue(b.val, b.witness.at, p), true
+		}
 		if !iter || b.source == nil {
 			return value{}, false
 		}
@@ -670,25 +673,52 @@ type forRows struct {
 	required []iterationScope
 	possible []iterationScope // in source order, populated only when some rows are optional
 }
+
+func (rows *forRows) append(scope iterationScope, optional bool) {
+	if optional {
+		if rows.firstGap == nil {
+			rows.possible = slices.Clone(rows.required)
+		}
+		rows.addGap(len(rows.required))
+	}
+	if rows.firstGap != nil {
+		rows.possible = append(rows.possible, scope)
+	}
+	if !optional {
+		rows.required = append(rows.required, scope)
+	}
+}
+
 type forProjection struct {
 	forRows
 	groups map[string]*forRows
 	host   boundValue
 }
 
-func (a *expressionReader) projectFor(e *hclsyntax.ForExpr) *forProjection {
+func (a *expressionReader) projectFor(e *hclsyntax.ForExpr) (result *forProjection) {
 	outer := a.scope
 	if outer == nil {
 		if projection, ok := a.projections[e]; ok {
 			return projection
 		}
+		defer func() {
+			if result != nil {
+				if a.projections == nil {
+					a.projections = map[*hclsyntax.ForExpr]*forProjection{}
+				}
+				a.projections[e] = result
+			}
+		}()
 	}
 	coll := a.evaluate(e.CollExpr)
-	if !coll.IsKnown() || coll.IsNull() || coll.IsMarked() || !coll.CanIterateElements() || coll.Type().IsSetType() && !coll.IsWhollyKnown() {
+	if !coll.IsKnown() && !coll.IsMarked() {
+		return a.projectPartialFor(e)
+	}
+	if coll.IsNull() || coll.IsMarked() || !coll.CanIterateElements() || coll.Type().IsSetType() && !coll.IsWhollyKnown() {
 		return nil
 	}
 	defer func() { a.scope = outer }()
-	result := &forProjection{}
+	result = &forProjection{}
 	// The SDK can evaluate the whole comprehension in module scope, including
 	// Terraform functions that have no implementation in the iterator scope.
 	if e.Range().Filename != decodedTemplateFile && !outer.dependsOn(e) {
@@ -736,24 +766,7 @@ func (a *expressionReader) projectFor(e *hclsyntax.ForExpr) *forProjection {
 			}
 			rows = result.groups[key]
 		}
-		if optional {
-			if rows.firstGap == nil {
-				rows.possible = slices.Clone(rows.required)
-			}
-			rows.addGap(len(rows.required))
-		}
-		if rows.firstGap != nil {
-			rows.possible = append(rows.possible, scope)
-		}
-		if !optional {
-			rows.required = append(rows.required, scope)
-		}
-	}
-	if outer == nil {
-		if a.projections == nil {
-			a.projections = map[*hclsyntax.ForExpr]*forProjection{}
-		}
-		a.projections[e] = result
+		rows.append(scope, optional)
 	}
 	return result
 }

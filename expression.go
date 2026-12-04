@@ -141,7 +141,7 @@ func (v *value) appendSequence(part value) {
 
 type expressionReader struct {
 	files             map[string]*hcl.File
-	predicateSets     map[*hclsyntax.FunctionCallExpr]stringMembers
+	moduleSetMembers  map[*hclsyntax.FunctionCallExpr]stringMembers
 	sequences         map[sequenceProjection]value
 	objectSources     map[hcl.Expression]map[string]hcl.KeyValuePair
 	staticMemberIndex map[*hclsyntax.ObjectConsExpr]map[string]hclsyntax.ObjectConsItem

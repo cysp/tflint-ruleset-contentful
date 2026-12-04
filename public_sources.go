@@ -81,7 +81,7 @@ func (a *expressionReader) publicSources(e hcl.Expression, scope iterationScope,
 		var source hcl.Expression
 		var sourceScope iterationScope
 		if b, bound := scope[tr.RootName()]; bound {
-			if policy != collectionInput || b.source == nil {
+			if policy != collectionInput || b.source == nil || b.step.index == cty.NilVal {
 				if b.publicSource == nil || !b.publicSource(b.step.index, tr) {
 					return false
 				}

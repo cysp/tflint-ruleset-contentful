@@ -242,6 +242,7 @@ func TestTFLint(t *testing.T) {
 	t.Run("sensitivity round trip", testSensitivityRoundTrip)
 	t.Run("partial sequences", testPartialSequences)
 	t.Run("filtered row selections", testFilteredRowSelections)
+	t.Run("mapped mandatory members", testMappedMembers)
 	t.Run("compact partial strings", testCompactPartialStrings)
 	t.Run("string set operations", testStringSetOperations)
 	t.Run("finite set predicates", testFiniteSetPredicates)
