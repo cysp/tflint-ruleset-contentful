@@ -242,6 +242,7 @@ func TestTFLint(t *testing.T) {
 	t.Run("partial sequences", testPartialSequences)
 	t.Run("filtered row selections", testFilteredRowSelections)
 	t.Run("compact partial strings", testCompactPartialStrings)
+	t.Run("string set operations", testStringSetOperations)
 	t.Run("intermediate group", testIntermediateGroup)
 	t.Run("coalescelist", testCoalescelist)
 	t.Run("shared fallback", testFallback)

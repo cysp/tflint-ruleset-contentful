@@ -32,13 +32,15 @@ type filterTerm struct {
 const maxFilterTerms = 16 * 1024
 
 type filterInput struct {
-	remaining      int
-	terms          []filterTerm
-	nonprimitive   bool
-	allStrings     bool
-	requiredString bool
-	sort           bool
-	unknownOrder   bool
+	remaining          int
+	terms              []filterTerm
+	nonprimitive       bool
+	allStrings         bool
+	requiredString     bool
+	hasNumber, hasBool bool // typed nulls also participate in set unification
+	sort               bool
+	set                bool
+	unknownOrder       bool
 }
 
 // All three operations promote marks on any input element to the entire result.
@@ -208,7 +210,11 @@ func (a *expressionReader) collectFilterInput(e hcl.Expression, p position, inpu
 			return false
 		}
 		if !input.nonprimitive {
-			a.retainFilterPrefix(input, start, middle, arms, origin{Range: cond.Range()}, p.element())
+			if input.set {
+				a.retainSetMembers(input, start, middle, cond, arms[0].Type().IsSetType(), p.element())
+			} else {
+				a.retainFilterPrefix(input, start, middle, arms, origin{Range: cond.Range()}, p.element())
+			}
 		}
 		return true
 	}
@@ -266,11 +272,12 @@ func (a *expressionReader) retainFilterPrefix(in *filterInput, start, middle int
 // when all possible non-null members are strings or a required string forces
 // the common primitive type. Preserve the authored term through identity conversions.
 func (a *expressionReader) appendFilterTerms(in *filterInput, e hcl.Expression, raw cty.Value, traced value, optional bool, p position) bool {
-	if raw.IsNull() || !raw.Type().IsListType() && !raw.Type().IsTupleType() {
+	unordered := in.set && raw.Type().IsSetType()
+	if raw.IsNull() || !unordered && !raw.Type().IsListType() && !raw.Type().IsTupleType() {
 		return false
 	}
 	n := raw.LengthInt()
-	if n > in.remaining || !optional && (!traced.hasFixedPositions() || len(traced.elements) != n) {
+	if n > in.remaining || !optional && !unordered && (!traced.hasFixedPositions() || len(traced.elements) != n) {
 		return false
 	}
 	in.remaining -= n
@@ -281,6 +288,8 @@ func (a *expressionReader) appendFilterTerms(in *filterInput, e hcl.Expression, 
 			in.nonprimitive = true
 			continue
 		}
+		in.hasNumber = in.hasNumber || v.Type() == cty.Number
+		in.hasBool = in.hasBool || v.Type() == cty.Bool
 		converted, err := convert.Convert(v, cty.String)
 		if err != nil {
 			return false
@@ -307,7 +316,20 @@ func (a *expressionReader) appendFilterTerms(in *filterInput, e hcl.Expression, 
 			in.requiredString = in.requiredString || !optional && v.Type() == cty.String
 		}
 		if !optional {
-			source := traced.placedElement(i)
+			var source value
+			if unordered {
+				// A known set from an opaque expression has no authored index.
+				at := origin{Range: e.Range()}
+				if n > 1 {
+					// These are indexes in the fully known, serialized input.
+					// They identify source members even when the result has no order.
+					site := at.child(strconv.Itoa(i))
+					at.source = &site
+				}
+				source = fromValue(v, at, p)
+			} else {
+				source = traced.placedElement(i)
+			}
 			if source.marked {
 				return false
 			}
