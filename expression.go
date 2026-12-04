@@ -144,6 +144,7 @@ type expressionReader struct {
 	predicateSets     map[*hclsyntax.FunctionCallExpr]stringMembers
 	sequences         map[sequenceProjection]value
 	objectSources     map[hcl.Expression]map[string]hcl.KeyValuePair
+	staticMemberIndex map[*hclsyntax.ObjectConsExpr]map[string]hclsyntax.ObjectConsItem
 	conversions       map[*hclsyntax.FunctionCallExpr]*collectionConversion
 	projections       map[*hclsyntax.ForExpr]*forProjection
 	zipmaps           map[*hclsyntax.FunctionCallExpr]*zipmapProjection
