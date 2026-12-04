@@ -9,6 +9,7 @@ import (
 
 func testPartialSequences(t *testing.T) {
 	t.Run("selected instance values", testSelectedInstanceValues)
+	t.Run("collection sources", testExpandedConcatAndMappingValues)
 	const definitions = `
 variable "pick" { type = bool }
 locals {
@@ -135,4 +136,46 @@ resource "contentful_content_type" "article" {
 		t.Setenv("TF_VAR_pick", "true")
 		lint(t, root)
 	})
+}
+
+func testExpandedConcatAndMappingValues(t *testing.T) {
+	const titleRules = `[jsonencode({ regexp = { pattern = "^abc$", flags = "sumi" } })]`
+	const definitions = `
+variable "pick" { type = bool }
+variable "note" { type = string }
+locals {
+  bad = jsonencode({size={min=8,max=2}, message=var.note})
+  good = jsonencode({size={min=2,max=8}})
+  rules_by_key = {z=local.good, a=local.bad}
+}
+`
+	for _, tc := range []struct {
+		name, rules string
+		want        bool
+	}{
+		{"values", "values({length=local.bad})", true},
+		{"values empty", "values({})", false},
+		{"values lexicographic first", "[values(tomap(local.rules_by_key))[0]]", true},
+		{"values lexicographic last", "[values(tomap(local.rules_by_key))[1]]", false},
+		{"values unknown key", "values({a=local.bad, (var.note)=local.good})", false},
+		{"values protected map", "values(sensitive(local.rules_by_key))", false},
+		{"values protected key", "values({(sensitive(var.note))=local.bad})", false},
+		{"values protected sibling", "values({a=local.bad, z=sensitive(local.bad)})", true},
+		{"values protected member", "values({a=local.good, z=sensitive(local.bad)})", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fixture(t)
+			path := filepath.Join(root, "main.tf")
+			source := replaceOnce(t, readFile(t, path), titleRules, tc.rules) + definitions
+			writeFile(t, path, source)
+			command(t, root, 0, "terraform", "validate")
+			if !tc.want {
+				lint(t, root)
+				return
+			}
+			lintSpans(t, root, "main.tf", source, map[string]string{"size.max must be at least min": "2"})
+			writeFile(t, path, replaceOnce(t, source, "min=8,max=2", "min=1,max=2"))
+			lint(t, root)
+		})
+	}
 }
