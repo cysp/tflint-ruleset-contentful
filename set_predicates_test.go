@@ -71,6 +71,40 @@ locals {
 			lint(t, root)
 		})
 	}
+	t.Run("decisive logical operands", func(t *testing.T) {
+		const missing = `file("absent.txt")==""`
+		conditions := []string{
+			`contains(local.ids,"SITE") || ` + missing,
+			`!(contains(local.ids,"GONE") && ` + missing + `)`,
+			`local.enough || ` + missing,
+			`contains(local.ids,"SITE") || !(` + missing + `)`,
+			`contains(local.ids,"SITE") || core::startswith(file("absent.txt"),"X")`,
+		}
+		for _, guard := range conditions {
+			src := replaceOnce(t, base, "validations = local.rules", "validations = [("+guard+") ? local.bad : local.good]")
+			writeFile(t, path, src)
+			command(t, root, 0, "terraform", "validate")
+			lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
+			writeFile(t, path, replaceOnce(t, src, "min=8,max=2", "min=1,max=2"))
+			lint(t, root)
+		}
+	})
+
+	t.Run("unresolved conversions and protected operands", func(t *testing.T) {
+		for _, guard := range []string{
+			`contains(local.ids,"HELP") || file("absent.txt")==""`,
+			`contains(local.ids,"GONE") || file("absent.txt")==""`,
+			`contains(local.ids,"SITE") || (var.pick ? "invalid" : "true")`,
+			`contains(local.ids,"SITE") || [true]`,
+			`contains(local.ids,"SITE") || (sensitive(var.pick)==true)`,
+			`contains(local.ids,"SITE") || can(tonumber(var.secret))`,
+		} {
+			src := replaceOnce(t, base, "validations = local.rules", "validations = try([("+guard+") ? local.bad : local.good],[local.good])")
+			writeFile(t, path, src)
+			lint(t, root)
+		}
+	})
+
 	t.Run("predicate in a comprehension filter", func(t *testing.T) {
 		src := replaceOnce(t, base, "validations = local.rules", `validations = [for id in ["SITE","HELP"] : local.bad if contains(local.ids,id)]`)
 		writeFile(t, path, src)

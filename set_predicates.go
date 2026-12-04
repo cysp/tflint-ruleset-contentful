@@ -28,7 +28,11 @@ func (a *expressionReader) setScalar(e hcl.Expression, budget *int) cty.Value {
 		op.Val = &hclsyntax.LiteralValueExpr{Val: v}
 		replay = &op
 	case *hclsyntax.BinaryOpExpr:
-		left, right := a.setScalar(expr.LHS, budget), a.setScalar(expr.RHS, budget)
+		left := a.setScalar(expr.LHS, budget)
+		if v := a.decisiveBoolean(expr.Op, left, expr.RHS); v != cty.NilVal {
+			return v
+		}
+		right := a.setScalar(expr.RHS, budget)
 		if left == cty.NilVal && right == cty.NilVal {
 			return cty.NilVal
 		}
@@ -58,6 +62,51 @@ func (a *expressionReader) setScalar(e hcl.Expression, budget *int) cty.Value {
 		return cty.NilVal
 	}
 	return v
+}
+
+// HCL checks operand conversions before short-circuiting and propagates marks
+// from both operands. A public Boolean expression needs no conversion, so its
+// value and any evaluation failure can be omitted when the other side decides.
+func (a *expressionReader) decisiveBoolean(op *hclsyntax.Operation, v cty.Value, other hcl.Expression) cty.Value {
+	if op.ShortCircuit == nil || v == cty.NilVal || v.Type() != cty.Bool || !v.IsKnown() || v.IsMarked() || v.IsNull() {
+		return cty.NilVal
+	}
+	result, _ := op.ShortCircuit(v, cty.UnknownVal(cty.Bool), nil, nil)
+	if result == cty.NilVal || !result.IsKnown() {
+		return cty.NilVal
+	}
+	other, scope := a.localDefinition(other)
+	if !booleanResult(other) || !a.publicSources(other, scope, map[string]bool{}, collectionInput) {
+		return cty.NilVal
+	}
+	return result
+}
+
+// Use the result contract without evaluating a potentially failing operand.
+// For a fixed-arity function its parameter types describe all admitted inputs.
+func booleanResult(e hcl.Expression) bool {
+	switch e := e.(type) {
+	case *hclsyntax.BinaryOpExpr:
+		return e.Op.Type == cty.Bool
+	case *hclsyntax.UnaryOpExpr:
+		return e.Op.Type == cty.Bool
+	case *hclsyntax.FunctionCallExpr:
+		f, ok := pureFunctions[e.Name]
+		if !ok || e.ExpandFinal || f.VarParam() != nil {
+			return false
+		}
+		params := f.Params()
+		if len(params) != len(e.Args) {
+			return false
+		}
+		types := make([]cty.Type, len(params))
+		for i, param := range params {
+			types[i] = param.Type
+		}
+		ty, err := f.ReturnType(types)
+		return err == nil && ty == cty.Bool
+	}
+	return false
 }
 
 // cty's ordering functions conservatively leave touching bounds unknown.
