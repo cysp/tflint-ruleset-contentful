@@ -56,7 +56,7 @@ Terraform JSON interpolation-only templates use the same field and item checks. 
 
 For partial template evaluation the SDK cannot separately evaluate a variable reference inside that string. A CLI or module input that only occurs there can remain unknown. An unbound public root input can leave the prefix length unknown while still allowing checks on definite siblings. An unobserved child-module input can carry protection from its caller and defer those checks.
 
-When TFLint supplies a partially known `concat` result, the ruleset uses its observed length to locate authored operands. If several optional segments can account for that length, the position of a rule between them can remain uncertain. An unknown encoded rule at such a position may need another input binding before lint can report it.
+When TFLint supplies part of a collection, the ruleset preserves its known members. With `concat`, the observed length and known values can identify where an authored operand belongs. With `reverse` and `flatten`, the same check can recover a validation inside a known field even when its encoded message is unknown. If several positions fit and every observed slot is unknown and public, a definite rule can still be reported at its source. A mixture of known and unknown slots can leave its position unresolved.
 
 TFLint supplies evaluated instance attributes for computed expressions. For overridden resources and attributes containing sensitive or ephemeral values, the rule follows the effective authored expression. It can evaluate HCL operators, cty functions and file templates in that scope. A Terraform function unavailable in that scope can leave its result unknown. An unresolved function inside `try` or `can` does not establish that its argument failed.
 
