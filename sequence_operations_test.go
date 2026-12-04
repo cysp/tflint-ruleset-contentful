@@ -3,11 +3,15 @@
 package main
 
 import (
+	"encoding/json"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
 func testSequenceOperations(t *testing.T) {
+	t.Run("protection of filtered inputs", testFilteredInputProtection)
 	const rules = `[jsonencode({ regexp = { pattern = "^abc$", flags = "sumi" } })]`
 	const defs = `
 variable "pick" { type = bool }
@@ -25,6 +29,14 @@ locals {
 		{"flatten", "flatten([[local.bad], local.optional])"},
 		{"flattened fixed suffix", "[element(flatten([local.optional, [[local.bad]]]), -1)]"},
 		{"flatten preserves scalar protection", "flatten([[[local.bad]], local.optional, [sensitive(local.good)]])"},
+		{"compact removes null and empty", `compact(concat([null, "", local.bad], local.optional))`},
+		{"compact shared conditional prefix", "compact(var.pick ? [local.bad, local.good] : [local.bad])"},
+		{"selected compact prefix", "[compact(var.pick ? [local.bad, local.good] : [local.bad])[0]]"},
+		{"distinct keeps first duplicate", "distinct(concat([local.bad, local.bad], local.optional))"},
+		{"distinct shared conditional prefix", "distinct(var.pick ? [local.bad, local.good] : [local.bad])"},
+		{"selected distinct prefix", "[distinct(var.pick ? [local.bad, local.good] : [local.bad])[0]]"},
+		{"compact suffix", "[element(compact(concat(local.optional, [local.bad])), -1)]"},
+		{"distinct suffix", "[element(distinct(concat(local.optional, [local.bad])), -1)]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := fixture(t)
@@ -37,6 +49,211 @@ locals {
 			lint(t, root)
 		})
 	}
+	t.Run("filters retain the provider's converted element", func(t *testing.T) {
+		for _, op := range []string{"compact", "distinct"} {
+			t.Run(op, func(t *testing.T) {
+				root := fixture(t)
+				path := filepath.Join(root, "main.tf")
+				source := replaceOnce(t, readFile(t, path), "validations = local.rules", `validations = [jsonencode({enabledMarks = `+
+					op+`(concat([false, "false"], var.pick ? ["italic"] : []))})]`) + defs
+				writeFile(t, path, source)
+				n := 1
+				if op == "compact" {
+					n = 2
+				}
+				for i, issue := range domainIssues(t, root, n) {
+					if issue.Message != `unknown enabledMarks value "false"` {
+						t.Fatalf("unexpected converted mark: %s", issue.Message)
+					}
+					span := "false"
+					if i == 1 {
+						span = `"false"`
+					}
+					checkSpan(t, issue.Range, "main.tf", source, span)
+				}
+				writeFile(t, path, replaceOnce(t, source, `[false, "false"]`, `["italic", "italic"]`))
+				lint(t, root)
+			})
+		}
+	})
+	t.Run("shared conditional prefix after type conversion", func(t *testing.T) {
+		for _, op := range []string{"compact", "distinct"} {
+			t.Run(op, func(t *testing.T) {
+				root := fixture(t)
+				path := filepath.Join(root, "main.tf")
+				const choice = `var.pick ? [false,"bold"] : ["false"]`
+				source := replaceOnce(t, readFile(t, path), "validations = local.rules",
+					"validations = [jsonencode({enabledMarks="+op+"("+choice+")})]") + defs
+				writeFile(t, path, source)
+				lintSpans(t, root, "main.tf", source, map[string]string{`unknown enabledMarks value "false" (at "/0")`: choice})
+				writeFile(t, path, replaceOnce(t, source, choice, `var.pick ? ["italic","bold"] : ["italic"]`))
+				lint(t, root)
+			})
+		}
+	})
+	t.Run("distinct with alternative first sources", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		const expr = "distinct(concat(var.pick ? [local.same] : [], [local.bad]))"
+		source := replaceOnce(t, readFile(t, path), rules, expr) + defs +
+			"\nlocals { same = jsonencode({size = {min = 8, max = 2}}) }\n"
+		writeFile(t, path, source)
+		lintSpans(t, root, "main.tf", source, map[string]string{`size.max must be at least min (at "/0/size/max")`: expr})
+		source = replaceOnce(t, source, "same = jsonencode({size = {min = 8, max = 2}})", "same = jsonencode({size = {min = 8, max = 8}})")
+		writeFile(t, path, source)
+		lintSpans(t, root, "main.tf", source, map[string]string{"size.max must be at least min": "2"})
+		writeFile(t, path, replaceOnce(t, source, "max = 2", "max = 8"))
+		lint(t, root)
+	})
+	t.Run("distinct element type depends on the optional segment", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		const choices = `distinct(concat(tolist([false]), var.pick ? tolist(["choice"]) : tolist([]), [true]))`
+		source := replaceOnce(t, readFile(t, path), rules, "[jsonencode({in="+choices+"})]") + defs
+		writeFile(t, path, source)
+		lint(t, root)
+		t.Setenv("TF_VAR_pick", "true")
+		lint(t, root)
+		t.Setenv("TF_VAR_pick", "false")
+		const wrong = "in choice must be string or number or null (got boolean)"
+		lint(t, root, wrong, wrong)
+		fixed := replaceOnce(t, choices, "[false]", `["false"]`)
+		writeFile(t, path, replaceOnce(t, source, choices, replaceOnce(t, fixed, "[true]", `["true"]`)))
+		lint(t, root)
+	})
+	t.Run("public non-string distinct preserves a known sibling", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		const expr = `[jsonencode({in=concat([true], distinct(var.pick ? [{number=1}] : []))})]`
+		source := replaceOnce(t, readFile(t, path), rules, expr) + defs
+		writeFile(t, path, source)
+		lintSpans(t, root, "main.tf", source, map[string]string{"in choice must be string or number or null (got boolean)": "true"})
+		writeFile(t, path, replaceOnce(t, source, "concat([true]", `concat(["valid"]`))
+		lint(t, root)
+	})
+	t.Run("an optional first occurrence can reorder distinct values", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		const expr = "distinct(concat(var.pick ? [local.same] : [], [local.good, local.bad]))"
+		base := readFile(t, path) + defs + "\nlocals { same = jsonencode({ size = { min=8, max=2 } }) }\n"
+		source := replaceOnce(t, base, rules, expr)
+		writeFile(t, path, source)
+		finding := lint(t, root, `value path "/size/max"`)[0]
+		checkSpan(t, finding.Range, "main.tf", source, expr)
+		for _, index := range []string{"0", "-1"} {
+			writeFile(t, path, replaceOnce(t, base, rules, "[element("+expr+","+index+")]"))
+			lint(t, root)
+		}
+		writeFile(t, path, replaceOnce(t, source, "max = 2", "max = 8"))
+		lint(t, root)
+	})
+	t.Run("distinct retains separately correctable choices", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		const expr = "distinct(concat(var.pick ? [local.bad] : [], [local.good, local.bad]))"
+		const wrong = "in choice must be string or number or null (got boolean)"
+		source := replaceOnce(t, readFile(t, path), rules, expr) +
+			replaceOnce(t, defs, "size = {min = 8, max = 2}", "in = [true, false]")
+		writeFile(t, path, source)
+		sarif := func(n int) {
+			t.Helper()
+			status := 0
+			if n != 0 {
+				status = 2
+			}
+			data := command(t, ".", status, "tflint", "--chdir="+root, "--format=sarif")
+			var report struct {
+				Runs []struct {
+					Results []struct {
+						Message   struct{ Text string }
+						Locations json.RawMessage
+					}
+				}
+			}
+			if err := json.Unmarshal(data, &report); err != nil {
+				t.Fatal(err)
+			}
+			got := report.Runs[0].Results
+			unique := map[string]bool{}
+			for _, r := range got {
+				unique[r.Message.Text+string(r.Locations)] = true
+			}
+			if len(got) != n || len(unique) != n {
+				t.Fatalf("SARIF has %d results and %d distinct messages/locations, want %d: %s", len(got), len(unique), n, data)
+			}
+		}
+		sarif(2)
+		for i, finding := range lint(t, root, wrong, wrong) {
+			checkSpan(t, finding.Range, "main.tf", source, []string{"true", "false"}[i])
+		}
+		for _, tc := range []struct{ pick, index string }{{"true", "0"}, {"false", "1"}} {
+			t.Run(tc.pick, func(t *testing.T) {
+				t.Setenv("TF_VAR_pick", tc.pick)
+				lintSpans(t, root, "main.tf", source, map[string]string{
+					wrong + ` (at "/` + tc.index + `/in/0")`: expr,
+					wrong + ` (at "/` + tc.index + `/in/1")`: expr,
+				})
+			})
+		}
+		corrected := replaceOnce(t, source, "in = [true, false]", `in = ["a", false]`)
+		writeFile(t, path, corrected)
+		sarif(1)
+		writeFile(t, path, replaceOnce(t, corrected, `in = ["a", false]`, `in = ["a", "b"]`))
+		sarif(0)
+
+		// Equal JSON can also come from two different local definitions.
+		other := strings.Replace(source, "? [local.bad]", "? [local.other]", 1) +
+			"\nlocals { other = jsonencode({in = [true,false]}) }\n"
+		writeFile(t, path, other)
+		sarif(2)
+		for i, finding := range lint(t, root, wrong, wrong) {
+			if !strings.Contains(finding.Message, `value path "/in/`+strconv.Itoa(i)+`"`) {
+				t.Fatalf("missing value-relative choice path in %q", finding.Message)
+			}
+			checkSpan(t, finding.Range, "main.tf", other, strings.Replace(expr, "? [local.bad]", "? [local.other]", 1))
+		}
+		other = replaceOnce(t, other, "in = [true, false]", `in = ["a", false]`)
+		writeFile(t, path, other)
+		sarif(1)
+		writeFile(t, path, replaceOnce(t, other, `in = ["a", false]`, `in = ["a", "b"]`))
+		sarif(0)
+	})
+	t.Run("distinct preserves two shared local definitions", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		const expr = "distinct(concat(var.pick ? [local.a,local.b] : [], [local.a,local.b]))"
+		source := replaceOnce(t, readFile(t, path), rules, expr) + defs + `
+locals {
+  a = jsonencode({size={min=8,max=2}})
+  b = jsonencode({size={min=9,max=3}})
+}
+`
+		writeFile(t, path, source)
+		const issue = "size.max must be at least min"
+		issues := lint(t, root, issue, issue)
+		for i, span := range []string{"2", "3"} {
+			checkSpan(t, issues[i].Range, "main.tf", source, span)
+		}
+		source = replaceOnce(t, source, "min=8,max=2", "min=1,max=2")
+		writeFile(t, path, source)
+		lintSpans(t, root, "main.tf", source, map[string]string{issue: "3"})
+		writeFile(t, path, replaceOnce(t, source, "min=9,max=3", "min=1,max=3"))
+		lint(t, root)
+	})
+	t.Run("many public optional segments", func(t *testing.T) {
+		for _, op := range []string{"compact", "distinct"} {
+			t.Run(op, func(t *testing.T) {
+				root := fixture(t)
+				path := filepath.Join(root, "main.tf")
+				expr := op + "(concat(" + strings.Repeat("local.optional, ", 64) + "[local.bad]))"
+				source := replaceOnce(t, readFile(t, path), rules, expr) + defs
+				writeFile(t, path, source)
+				lintSpans(t, root, "main.tf", source, map[string]string{"size.max must be at least min": "2"})
+				writeFile(t, path, replaceOnce(t, source, "max = 2", "max = 8"))
+				lint(t, root)
+			})
+		}
+	})
 	t.Run("ambiguous membership or protected output", func(t *testing.T) {
 		root := fixture(t)
 		path := filepath.Join(root, "main.tf")
@@ -50,6 +267,10 @@ locals {
 			"flatten([var.pick ? [local.bad] : []])",
 			"flatten([[local.bad], var.pick ? [sensitive([local.good])] : []])",
 			"[flatten([local.optional, [local.bad]])[0]]",
+			"compact(var.pick ? [local.bad] : [])",
+			"distinct(var.pick ? [] : [local.bad])",
+			"compact(var.pick ? [local.bad, local.good] : [local.good])",
+			"distinct(var.pick ? [local.good] : [local.bad, local.good])",
 		} {
 			writeFile(t, path, replaceOnce(t, control, rules, expr))
 			lint(t, root)

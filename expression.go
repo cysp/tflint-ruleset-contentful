@@ -35,6 +35,9 @@ var escapePointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 func (o origin) child(key string) origin {
 	if !o.inexact {
 		o.path += "/" + escapePointerToken.Replace(key)
+	} else if o.source != nil {
+		child := o.source.child(key)
+		o.source = &child
 	}
 	return o
 }

@@ -26,6 +26,9 @@ func (a *expressionReader) readSequenceOperation(call *hclsyntax.FunctionCallExp
 	// compact and distinct promote marks from any member to the whole list.
 	// An optional member can carry a mark that the unknown host value has lost.
 	if name == "compact" || name == "distinct" {
+		if projected, ok := a.readFilteredSequence(call, name, p); ok {
+			return projected, true
+		}
 		return value{at: result.at, marked: true}, true
 	}
 	if name == "flatten" {

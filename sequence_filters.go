@@ -1,0 +1,281 @@
+package main
+
+import (
+	"slices"
+	"strconv"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
+)
+
+type filterKey struct {
+	str  string
+	null bool
+}
+
+func (k filterKey) value() cty.Value {
+	if k.null {
+		return cty.NullVal(cty.String)
+	}
+	return cty.StringVal(k.str)
+}
+
+type filterTerm struct {
+	key    filterKey
+	source *value // nil when this occurrence is optional
+	local  string // a direct local reference shared by possible first occurrences
+}
+
+type filterInput struct {
+	remaining      int
+	terms          []filterTerm
+	nonprimitive   bool
+	allStrings     bool
+	requiredString bool
+}
+
+// Both filters promote marks on any input element to the entire result.
+// Inspect every possible segment for marks before retaining a mandatory term.
+func (a *expressionReader) readFilteredSequence(call *hclsyntax.FunctionCallExpr, name string, p position) (value, bool) {
+	if !a.publicExpression(call.Args[0], map[string]bool{}) {
+		return value{}, false
+	}
+	prior := a.err
+	a.err = nil
+	defer func() { a.err = prior }()
+	input := filterInput{remaining: 16 * 1024, allStrings: true}
+	if !a.collectFilterInput(call.Args[0], p, &input) || a.err != nil {
+		return value{}, false
+	}
+	result := value{kind: "array", at: origin{Range: call.Range()}}
+	// Distinct accepts list(any). A mandatory string fixes the common
+	// type for primitive members; an optional string alone cannot.
+	if input.nonprimitive || name == "distinct" && !input.allStrings && !input.requiredString {
+		result.addGap(0)
+		return result, true
+	}
+	if name == "distinct" {
+		input.distinct(&result, p.element())
+		return result, true
+	}
+	for _, term := range input.terms {
+		if term.key.null || term.key.str == "" {
+			continue
+		}
+		if term.source == nil {
+			result.addGap(len(result.elements))
+		} else {
+			result.elements = append(result.elements, *term.source)
+		}
+	}
+	return result, true
+}
+
+func (a *expressionReader) collectFilterInput(e hcl.Expression, p position, input *filterInput) bool {
+	// A small graph of concatenated local aliases can expand to many segments.
+	if input.remaining == 0 {
+		return false
+	}
+	input.remaining--
+	var use *origin
+	e = unwrapExpression(e)
+	if tr, d := hcl.AbsTraversalForExpr(e); !d.HasErrors() && len(tr) == 2 && tr.RootName() == "local" {
+		attr, ok := tr[1].(hcl.TraverseAttr)
+		_, shadowed := a.scope["local"]
+		if ok && !shadowed && a.locals[attr.Name] != nil {
+			if a.visiting[attr.Name] {
+				return false
+			}
+			if a.visiting == nil {
+				a.visiting = map[string]bool{}
+			}
+			a.visiting[attr.Name] = true
+			outer := a.scope
+			a.scope = nil
+			defer func() {
+				delete(a.visiting, attr.Name)
+				a.scope = outer
+			}()
+			use = &origin{Range: e.Range()}
+			e = unwrapExpression(a.locals[attr.Name])
+		}
+	}
+	raw := a.evaluate(e)
+	if raw.ContainsMarked() || raw.IsNull() {
+		return false
+	}
+	if raw.IsWhollyKnown() {
+		traced := a.read(e, p)
+		if use != nil {
+			traced.use = use
+		}
+		return a.appendFilterTerms(input, e, raw, traced, false, p.element())
+	}
+	if cond, ok := e.(*hclsyntax.ConditionalExpr); ok {
+		arms, public := a.conditionalArms(cond)
+		if !public {
+			return false
+		}
+		if arms[0].RawEquals(arms[1]) {
+			traced := fromValue(arms[0], origin{Range: e.Range()}, p)
+			return a.appendFilterTerms(input, e, arms[0], traced, false, p.element())
+		}
+		start := len(input.terms)
+		if !a.appendFilterTerms(input, cond.TrueResult, arms[0], value{}, true, p.element()) {
+			return false
+		}
+		middle := len(input.terms)
+		if !a.appendFilterTerms(input, cond.FalseResult, arms[1], value{}, true, p.element()) {
+			return false
+		}
+		if !input.nonprimitive {
+			a.retainFilterPrefix(input, start, middle, arms, origin{Range: cond.Range()}, p.element())
+		}
+		return true
+	}
+	if call := nativeCall(e, "concat"); call != nil {
+		for _, arg := range call.Args {
+			if !a.collectFilterInput(arg, p, input) {
+				return false
+			}
+		}
+		return true
+	}
+	if use != nil {
+		// A local definition may itself be an alias.
+		return a.collectFilterInput(e, p, input)
+	}
+	return false
+}
+
+// A common prefix contributes once, before either arm's optional remainder.
+// Compare HCL's converted values, keeping their shared local when it supplied
+// that same value before the filter's string conversion.
+func (a *expressionReader) retainFilterPrefix(in *filterInput, start, middle int, arms [2]cty.Value, at origin, p position) {
+	left, right := in.terms[start:middle], in.terms[middle:]
+	n := 0
+	for n < min(len(left), len(right)) {
+		index := cty.NumberIntVal(int64(n))
+		raw := arms[0].Index(index)
+		if !raw.RawEquals(arms[1].Index(index)) {
+			break
+		}
+		term := &left[n]
+		converted := term.key.value()
+		var source value
+		if def := a.locals[term.local]; def != nil && term.local == right[n].local && a.evaluate(def).RawEquals(converted) {
+			source = a.read(def, p)
+		} else {
+			term.local = ""
+			source = fromValue(converted, at.child(strconv.Itoa(n)), p)
+		}
+		term.source = &source
+		in.requiredString = in.requiredString || raw.Type() == cty.String && !raw.IsNull()
+		n++
+	}
+	in.terms = slices.Delete(in.terms, middle, middle+n)
+}
+
+// Compact converts to list(string). Distinct uses the same conversion only
+// when all possible non-null members are strings or a required string forces
+// the common primitive type. Preserve the authored term through identity conversions.
+func (a *expressionReader) appendFilterTerms(in *filterInput, e hcl.Expression, raw cty.Value, traced value, optional bool, p position) bool {
+	if raw.IsNull() || !raw.Type().IsListType() && !raw.Type().IsTupleType() {
+		return false
+	}
+	n := raw.LengthInt()
+	if n > in.remaining || !optional && (!traced.hasFixedPositions() || len(traced.elements) != n) {
+		return false
+	}
+	in.remaining -= n
+	exprs, diags := hcl.ExprList(e)
+	_, shadowed := a.scope["local"]
+	for i, v := range raw.AsValueSlice() {
+		if !v.Type().IsPrimitiveType() && v.Type() != cty.DynamicPseudoType {
+			in.nonprimitive = true
+			continue
+		}
+		converted, err := convert.Convert(v, cty.String)
+		if err != nil {
+			return false
+		}
+		t := filterTerm{key: filterKey{null: converted.IsNull()}}
+		if !shadowed && !diags.HasErrors() && len(exprs) == n {
+			if tr, d := hcl.AbsTraversalForExpr(exprs[i]); !d.HasErrors() && len(tr) == 2 && tr.RootName() == "local" {
+				if attr, ok := tr[1].(hcl.TraverseAttr); ok {
+					t.local = attr.Name
+				}
+			}
+		}
+		if !t.key.null {
+			t.key.str = converted.AsString()
+			in.allStrings = in.allStrings && v.Type() == cty.String
+			in.requiredString = in.requiredString || !optional && v.Type() == cty.String
+		}
+		if !optional {
+			source := traced.placedElement(i)
+			if source.marked {
+				return false
+			}
+			if !v.Type().Equals(cty.String) {
+				updated := fromValue(converted, source.at, p)
+				updated.use = source.use
+				source = updated
+			}
+			t.source = &source
+		}
+		in.terms = append(in.terms, t)
+	}
+	return true
+}
+
+type occurrence struct {
+	first, required int
+	canMove         bool
+	local           string
+}
+
+func (in filterInput) distinct(out *value, p position) {
+	occurrences := map[filterKey]occurrence{}
+	runStart := 0
+	for i, t := range in.terms {
+		if i > 0 && t.key != in.terms[i-1].key {
+			runStart = i
+		}
+		seen, ok := occurrences[t.key]
+		if !ok {
+			seen = occurrence{first: i, required: -1, local: t.local}
+		} else if seen.required < 0 && seen.local != t.local {
+			seen.local = ""
+		}
+		if t.source != nil && seen.required < 0 {
+			seen.required = i
+			seen.canMove = seen.first < runStart
+		}
+		occurrences[t.key] = seen
+	}
+	for i, t := range in.terms {
+		seen := occurrences[t.key]
+		if seen.required < 0 || i < seen.required && seen.canMove {
+			out.addGap(len(out.elements))
+			continue
+		}
+		if i != seen.required {
+			continue
+		}
+		source := *t.source
+		if seen.first != i && seen.local == "" {
+			// Several authored occurrences can supply the first equal value.
+			at := out.elementOrigin(out.at, len(out.elements))
+			source = fromValue(t.key.value(), at.withSource(source.at), p)
+		}
+		out.elements = append(out.elements, source)
+		// An earlier optional occurrence can reorder other mandatory values.
+		// Neither forward nor backward indexing may select across that interval.
+		if seen.canMove {
+			out.addGap(len(out.elements))
+		}
+	}
+}
