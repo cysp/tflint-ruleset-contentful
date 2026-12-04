@@ -289,7 +289,15 @@ func (a *expressionReader) readReference(e hcl.Expression, p position, keys []so
 			}
 			steps = steps[1:]
 		}
-		return a.readSource(b.source, p, slices.Concat([]sourceStep{step}, steps), b.outer, member.or(bound))
+		actual := member()
+		if actual != cty.NilVal && actual.IsMarked() {
+			return fromValue(actual, at, p), true
+		}
+		traced, ok := a.readSource(b.source, p, slices.Concat([]sourceStep{step}, steps), b.outer, member.or(bound))
+		if ok && actual != cty.NilVal {
+			traced = preserveStoredMarks(actual, traced)
+		}
+		return traced, ok
 	}
 	if call, ok := e.(*hclsyntax.FunctionCallExpr); ok {
 		if zip := nativeCall(call, "zipmap"); zip != nil {
@@ -338,6 +346,41 @@ func (a *expressionReader) readReference(e hcl.Expression, p position, keys []so
 		return value{}, false
 	}
 	return a.readConstructorMember(e, p, keys, bound)
+}
+
+// Reading a stored value through an iterator must retain the protection on its
+// descendants. Keep the authored evidence and locations for unmarked siblings.
+func preserveStoredMarks(actual cty.Value, traced value) value {
+	if !actual.ContainsMarked() {
+		return traced
+	}
+	opaque := value{at: traced.at, keyAt: traced.keyAt, marked: true}
+	if actual.IsMarked() {
+		return opaque
+	}
+	switch typ := actual.Type(); {
+	case traced.kind == "object" && (typ.IsObjectType() || typ.IsMapType()):
+		traced.members = maps.Clone(traced.members)
+		for it := actual.ElementIterator(); it.Next(); {
+			key, child := it.Element()
+			if source, ok := traced.members[key.AsString()]; ok {
+				traced.members[key.AsString()] = preserveStoredMarks(child, source)
+			}
+		}
+	case traced.kind == "array" && !traced.set && (typ.IsTupleType() || typ.IsListType()):
+		traced.elements = slices.Clone(traced.elements)
+		for i, source := range traced.elements {
+			index, known := traced.observedIndex(i, actual.LengthInt())
+			if !known {
+				traced.elements[i] = value{at: source.at, marked: true}
+				continue
+			}
+			traced.elements[i] = preserveStoredMarks(actual.Index(cty.NumberIntVal(int64(index))), source)
+		}
+	default:
+		return opaque
+	}
+	return traced
 }
 
 func (a *expressionReader) readConstructorMember(e hcl.Expression, p position, keys []sourceStep, bound boundValue) (value, bool) {
