@@ -35,18 +35,20 @@ type filterInput struct {
 	nonprimitive   bool
 	allStrings     bool
 	requiredString bool
+	sort           bool
+	unknownOrder   bool
 }
 
 // All three operations promote marks on any input element to the entire result.
 // Inspect every possible segment for marks before retaining a mandatory term.
 func (a *expressionReader) readFilteredSequence(call *hclsyntax.FunctionCallExpr, name string, p position) (value, bool) {
-	if !a.publicExpression(call.Args[0], a.scope, map[string]bool{}) {
+	if !a.publicSources(call.Args[0], a.scope, map[string]bool{}, name == "sort") {
 		return value{}, false
 	}
 	prior := a.err
 	a.err = nil
 	defer func() { a.err = prior }()
-	input := filterInput{remaining: 16 * 1024, allStrings: true}
+	input := filterInput{remaining: 16 * 1024, allStrings: true, sort: name == "sort"}
 	if !a.collectFilterInput(call.Args[0], p, &input) || a.err != nil {
 		// A public list with unknown contents leaves sort's result unknown.
 		// Other operands of an enclosing concat can still be inspected.
@@ -76,6 +78,9 @@ func (a *expressionReader) readFilteredSequence(call *hclsyntax.FunctionCallExpr
 		slices.SortStableFunc(input.terms, func(a, b filterTerm) int {
 			return strings.Compare(a.key.str, b.key.str)
 		})
+		if input.unknownOrder {
+			result.addGap(0)
+		}
 	}
 	for _, term := range input.terms {
 		if name == "compact" && (term.key.null || term.key.str == "") {
@@ -86,6 +91,9 @@ func (a *expressionReader) readFilteredSequence(call *hclsyntax.FunctionCallExpr
 		} else {
 			result.elements = append(result.elements, *term.source)
 		}
+	}
+	if input.unknownOrder {
+		result.addGap(len(result.elements))
 	}
 	return result, true
 }
@@ -160,6 +168,13 @@ func (a *expressionReader) collectFilterInput(e hcl.Expression, p position, inpu
 		}
 		return true
 	}
+	if input.sort && raw.IsKnown() && (raw.Type().IsTupleType() || raw.Type().IsListType()) {
+		traced := a.read(e, p)
+		if use != nil {
+			traced.use = use
+		}
+		return a.appendFilterTerms(input, e, raw, traced, false, p.element())
+	}
 	if use != nil {
 		// A local definition may itself be an alias.
 		return a.collectFilterInput(e, p, input)
@@ -217,6 +232,14 @@ func (a *expressionReader) appendFilterTerms(in *filterInput, e hcl.Expression, 
 		converted, err := convert.Convert(v, cty.String)
 		if err != nil {
 			return false
+		}
+		if !converted.IsKnown() {
+			if !in.sort || v.Type() == cty.DynamicPseudoType || !converted.Range().DefinitelyNotNull() || traced.elements[i].marked {
+				return false
+			}
+			// This public string can sort before or after any known member.
+			in.unknownOrder = true
+			continue
 		}
 		t := filterTerm{key: filterKey{null: converted.IsNull()}}
 		if !shadowed && !diags.HasErrors() && len(exprs) == n {

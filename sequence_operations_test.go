@@ -337,7 +337,7 @@ locals {
 }
 
 func testSortedMarks(t *testing.T) {
-	const pick = "\nvariable \"pick\" { type = bool }\n"
+	const pick = "\nvariable \"pick\" { type = bool }\nvariable \"unspecified\" {}\n"
 	const typo = `"itlaic"`
 	const issue = `unknown enabledMarks value "itlaic"; did you mean "italic"?`
 	const original = "validations = local.rules"
@@ -374,6 +374,8 @@ func testSortedMarks(t *testing.T) {
 		lintSpans(t, root, "main.tf", src, map[string]string{issue: typo})
 		withMarks("[element(" + replaceOnce(t, reordered, typo, `"italic"`) + ", -1)]")
 		lint(t, root)
+		withMarks(`[sort([var.pick ? "bold" : "strikethrough", "itlaic"])[0]]`)
+		lint(t, root)
 	})
 	t.Run("unknown public list preserves a separate mark", func(t *testing.T) {
 		src := withMarks(`concat(sort(var.unknown_marks), ["itlaic"])`) + "\nvariable \"unknown_marks\" {\n  type = list(string)\n}\n"
@@ -383,6 +385,67 @@ func testSortedMarks(t *testing.T) {
 		lint(t, root)
 		writeFile(t, path, replaceOnce(t, src, "type = list(string)", "type = list(string)\n  sensitive = true"))
 		lint(t, root)
+	})
+	t.Run("optional host function preserves a separate mark", func(t *testing.T) {
+		writeFile(t, filepath.Join(root, "mark.txt"), "bold")
+		const expr = `concat(sort(var.pick ? [file("mark.txt")] : []), ["itlaic"])`
+		src := withMarks(expr)
+		lintSpans(t, root, "main.tf", src, map[string]string{issue: typo})
+		withMarks(replaceOnce(t, expr, typo, `"italic"`))
+		lint(t, root)
+		// The same real file has a protected path in this control.
+		withMarks(replaceOnce(t, expr, `"mark.txt"`, `sensitive("mark.txt")`))
+		lint(t, root)
+		// Public arguments alone cannot establish that the result is public.
+		writeFile(t, filepath.Join(root, "mark.tftpl"), `${sensitive("bold")}`)
+		withMarks(replaceOnce(t, expr, `file("mark.txt")`, `templatefile("mark.tftpl", {})`))
+		lint(t, root)
+	})
+	t.Run("template can choose whether its result is protected", func(t *testing.T) {
+		writeFile(t, filepath.Join(root, "mark.tftpl"), `${[sensitive("bold"), "italic"][can(tobool(sensitive(file("probe.txt")))) ? 1 : 0]}`)
+		withMarks(`concat(sort(var.pick ? [templatefile("mark.tftpl", {})] : []), ["itlaic"])`)
+		for _, input := range []string{"true", "invalid"} {
+			t.Run(input, func(t *testing.T) {
+				writeFile(t, filepath.Join(root, "probe.txt"), input)
+				lint(t, root)
+			})
+		}
+	})
+	for _, tc := range []struct{ name, expression string }{
+		{"fixed length concat", `sort(concat(var.pick ? ["bold"] : ["italic"], ["itlaic"]))`},
+		{"fixed length tuple", `sort([var.pick ? "bold" : "italic", "itlaic"])`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := withMarks(tc.expression)
+			lintSpans(t, root, "main.tf", src, map[string]string{issue: typo})
+			withMarks(replaceOnce(t, tc.expression, typo, `"italic"`))
+			lint(t, root)
+		})
+	}
+	t.Run("fixed length conditional can protect a separate mark", func(t *testing.T) {
+		const expression = `concat(sort(var.pick ? [sensitive("bold")] : ["italic"]), ["itlaic"])`
+		src := withMarks(expression)
+		lint(t, root)
+		t.Run("true", func(t *testing.T) {
+			t.Setenv("TF_VAR_pick", "true")
+			lint(t, root)
+		})
+		t.Run("false", func(t *testing.T) {
+			t.Setenv("TF_VAR_pick", "false")
+			lintSpans(t, root, "main.tf", src, map[string]string{issue: typo})
+		})
+	})
+	t.Run("mark-losing computation in an optional input", func(t *testing.T) {
+		const expression = `concat(sort(var.pick ? [can(tobool(var.secret)) ? "bold" : "italic"] : []), ["itlaic"])`
+		src := withMarks(expression)
+		for _, secret := range []string{"true", "invalid"} {
+			t.Setenv("TF_VAR_secret", secret)
+			writeFile(t, path, src)
+			lint(t, root)
+			public := replaceOnce(t, src, "sensitive = true", "sensitive = false")
+			writeFile(t, path, public)
+			lintSpans(t, root, "main.tf", public, map[string]string{issue: typo})
+		}
 	})
 	t.Run("retains empty string", func(t *testing.T) {
 		src := withMarks(replaceOnce(t, sorted, typo, `""`))
@@ -404,6 +467,8 @@ func testSortedMarks(t *testing.T) {
 	for _, tc := range []struct{ name, input string }{
 		{"optional typo", `var.pick ? ["itlaic"] : []`},
 		{"possible null", `concat(var.pick ? [null] : [], ["itlaic"])`},
+		{"possibly null fixed member", `[var.pick ? null : "bold", "itlaic"]`},
+		{"possibly non-string fixed member", `[var.unspecified, "itlaic"]`},
 		{"possible non-string conversion error", `concat(var.pick ? [{k="v"}] : [], ["itlaic"])`},
 		{"protected guard", `concat(sensitive(var.pick) ? ["bold"] : [], ["itlaic"])`},
 		{"possible protected member", `concat(var.pick ? [sensitive("bold")] : [], ["itlaic"])`},

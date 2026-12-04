@@ -14,6 +14,12 @@ import (
 // A function such as can can return an unmarked result derived from protected
 // data. Speculation requires public sources as well as public evaluated values.
 func (a *expressionReader) publicExpression(e hcl.Expression, scope iterationScope, locals map[string]bool) bool {
+	return a.publicSources(e, scope, locals, false)
+}
+
+// file reads plain text and propagates its path's marks. Only sort's
+// input check uses that guarantee. A template can introduce its own marks.
+func (a *expressionReader) publicSources(e hcl.Expression, scope iterationScope, locals map[string]bool, allowFile bool) bool {
 	node, native := e.(hclsyntax.Node)
 	if !native {
 		return false
@@ -25,7 +31,8 @@ func (a *expressionReader) publicExpression(e hcl.Expression, scope iterationSco
 			public = public && !v.Val.ContainsMarked()
 		case *hclsyntax.FunctionCallExpr:
 			_, pure := pureFunctions[v.Name]
-			public = public && pure && strings.TrimPrefix(v.Name, "core::") != "sensitive"
+			name := strings.TrimPrefix(v.Name, "core::")
+			public = public && (pure || allowFile && name == "file") && name != "sensitive"
 		}
 		return nil
 	})
@@ -58,7 +65,7 @@ func (a *expressionReader) publicExpression(e hcl.Expression, scope iterationSco
 					return false
 				}
 				locals[attr.Name] = false
-				locals[attr.Name] = a.publicExpression(expr, nil, locals)
+				locals[attr.Name] = a.publicSources(expr, nil, locals, allowFile)
 			}
 			if !locals[attr.Name] {
 				return false
