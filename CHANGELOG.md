@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.2.2](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.1...v0.2.2) (2026-12-04)
+
+
+### Features
+
+* report validation errors shared by public conditional outcomes ([c452006](https://github.com/cysp/tflint-ruleset-contentful/commit/c4520061421d7b5971ea9e5a0c998df35a5f2a6b))
+* retain mandatory public strings through compact and distinct ([5aa4340](https://github.com/cysp/tflint-ruleset-contentful/commit/5aa4340769a276ad6637298cf7113aa2767b24f8))
+
+
+### Bug fixes
+
+* compare resource sources with the converted space ID ([4c54b55](https://github.com/cysp/tflint-ruleset-contentful/commit/4c54b550690b7b9733d0698b8fd1c1c0dec1ceb3))
+* distinguish authored validation errors in Terraform JSON ([4e289f5](https://github.com/cysp/tflint-ruleset-contentful/commit/4e289f5719336a7f36c952fd41f6384a14d0d807))
+* distinguish contextual findings at a shared sequence use ([57305ba](https://github.com/cysp/tflint-ruleset-contentful/commit/57305ba44a60a03ada7ca601374fbcf79dc09619))
+* include the updated oklog/run attribution in release archives ([3a3e555](https://github.com/cysp/tflint-ruleset-contentful/commit/3a3e55561032de44ffa91b680165bd8b4b9e8ca9))
+* reconcile authored validations with partially known host collections ([4e8a2c0](https://github.com/cysp/tflint-ruleset-contentful/commit/4e8a2c057602264f6f9a3d508dcd6a7649089afd))
+* reconcile partial concat results with observed sequence lengths ([07340b0](https://github.com/cysp/tflint-ruleset-contentful/commit/07340b0fdd42edecf892f8dd85e6561f2b6273eb))
+* resolve fixed positions in partially known sequences ([70cc06d](https://github.com/cysp/tflint-ruleset-contentful/commit/70cc06d2b0d73ec2ae4ba38b4e55b3ab68dade7f))
+* retain definite members of partially known sequences ([17058f2](https://github.com/cysp/tflint-ruleset-contentful/commit/17058f28bd81c9aa2a266c3d3ea630a0150a9c7c))
+* trace definite validations through reverse and flatten ([41b4034](https://github.com/cysp/tflint-ruleset-contentful/commit/41b4034bcd01066ee9fd2631dffbc95f2278b7fe))
+* withhold validation decisions derived from protected inputs ([9d827ae](https://github.com/cysp/tflint-ruleset-contentful/commit/9d827ae3c3397bc25ca20ef5e5731cf34a6eeb72))
+
+
+### Documentation
+
+* clarify field validation feasibility limits ([0447023](https://github.com/cysp/tflint-ruleset-contentful/commit/04470238f65990b78eb14a3f5e69cebbc891a482))
+
+
+### Build
+
+* **deps:** bump github.com/agext/levenshtein from 1.2.1 to 1.2.3 ([0a4c02d](https://github.com/cysp/tflint-ruleset-contentful/commit/0a4c02df5bc2d42c1d368e998d52fdc63a4028c0))
+* **deps:** bump github.com/fatih/color from 1.13.0 to 1.19.0 ([f8c323f](https://github.com/cysp/tflint-ruleset-contentful/commit/f8c323fb384c417f64afe6acfca70c26e6675b8f))
+* **deps:** bump github.com/oklog/run from 1.1.0 to 1.2.0 ([f9e0ff9](https://github.com/cysp/tflint-ruleset-contentful/commit/f9e0ff9210e49c19808b3c9dba9bdde34b6ae6bd))
+* **deps:** bump golang.org/x/mod from 0.41.0 to 0.43.0 ([0f0e68b](https://github.com/cysp/tflint-ruleset-contentful/commit/0f0e68b23a0ff8fce3842ef18e42f687135024ee))
+* **deps:** bump golang.org/x/sys from 0.48.0 to 0.50.0 ([3e2c52f](https://github.com/cysp/tflint-ruleset-contentful/commit/3e2c52fc87646750d9a3894172e5ecfe5e20edf3))
+* update the documented plugin version in release PRs ([8b65b62](https://github.com/cysp/tflint-ruleset-contentful/commit/8b65b6223b8399a732e8ad3ef09a1739707d0e3d))
+
+
+### Continuous integration
+
+* install GoReleaser once and drop unused coverage ([064e4bb](https://github.com/cysp/tflint-ruleset-contentful/commit/064e4bb8350ae7badb00170d8d8ebe16f823b46a))
+* reuse build caches for release and race checks ([028bee5](https://github.com/cysp/tflint-ruleset-contentful/commit/028bee5a274ff37a18ea6db7d65377b14b451a34))
+
+
+### Tests
+
+* distinguish managed resource inputs from shared locals ([32d9ae4](https://github.com/cysp/tflint-ruleset-contentful/commit/32d9ae4f687838c8893bc71591393336e922df18))
+
 ## [0.2.1](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.0...v0.2.1) (2026-12-03)
 
 
