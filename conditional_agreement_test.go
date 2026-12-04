@@ -167,6 +167,50 @@ locals { cap = can(tobool(var.probe)) ? 2 : 10 }
 			lint(t, root)
 		}
 	})
+	t.Run("instance member provenance", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		writeFile(t, filepath.Join(root, "inputs.tf"), defs+`
+variable "probe" {
+  type = string
+  sensitive = true
+}
+`)
+		const choice = "var.pick ? {size={min=8,max=each.value.cap}} : {size={min=9,max=each.value.cap}}"
+		const row = `{cap=2, note=sensitive("private")}`
+		const rows = "{article=" + row + "}"
+		const resource = `resource "contentful_content_type" "article" {`
+		source := replaceOnce(t, readFile(t, path), resource, resource+"\n  for_each = "+rows)
+		source = replaceOnce(t, source, original, "[jsonencode("+choice+")]")
+		for _, tc := range []struct{ name, config string }{
+			{"public cap", source},
+			{"local rows", replaceOnce(t, source, rows, "local.rows") + "\nlocals { rows = " + rows + " }\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				writeFile(t, path, tc.config)
+				command(t, root, 0, "terraform", "validate")
+				lintSpans(t, root, "main.tf", tc.config, map[string]string{issue + ` (at "/size/max")`: choice})
+				writeFile(t, path, replaceOnce(t, tc.config, "min=9", "min=1"))
+				lint(t, root)
+				writeFile(t, path, replaceOnce(t, tc.config, "cap=2", "cap=12"))
+				lint(t, root)
+			})
+		}
+		for _, tc := range []struct{ name, before, after string }{
+			{"sensitive cap", "cap=2", "cap=sensitive(2)"},
+			{"cap from protected conversion", "cap=2", "cap=can(tobool(var.probe)) ? 2 : 12"},
+			{"protected instance key", "article=", `(can(tobool(var.probe)) ? "article" : "other")=`},
+			{"protected member key", "cap=2", `cap=2, (can(tobool(var.probe)) ? "cap" : "other")=12`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				writeFile(t, path, replaceOnce(t, source, tc.before, tc.after))
+				for _, probe := range []string{"true", "invalid"} {
+					t.Setenv("TF_VAR_probe", probe)
+					lint(t, root)
+				}
+			})
+		}
+	})
 	t.Run("independent bounds", func(t *testing.T) {
 		root := fixture(t)
 		path := filepath.Join(root, "main.tf")

@@ -41,7 +41,7 @@ func (a *expressionReader) publicSources(e hcl.Expression, scope iterationScope,
 	}
 	for _, tr := range e.Variables() {
 		if b, bound := scope[tr.RootName()]; bound {
-			if b.publicSource == nil || !b.publicSource() {
+			if b.publicSource == nil || !b.publicSource(b.step.index, tr) {
 				return false
 			}
 			continue

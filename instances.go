@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/terraform-linters/tflint-plugin-sdk/hclext"
 	tfmarks "github.com/terraform-linters/tflint-plugin-sdk/terraform/lang/marks"
 	"github.com/zclconf/go-cty/cty"
@@ -22,7 +23,7 @@ type binding struct {
 	val          cty.Value
 	outer        iterationScope
 	resourceEach bool
-	publicSource func() bool
+	publicSource func(cty.Value, hcl.Traversal) bool
 	source       hcl.Expression
 	step         sourceStep
 }
@@ -87,10 +88,74 @@ func (a *expressionReader) instances(attrs hclext.Attributes, fields, space *hcl
 	}
 }
 
-// The repetition expression belongs to module scope. Its input provenance is
-// shared by every instance, including when a conversion has removed a mark.
-func (a *expressionReader) publicRepetition(expr hcl.Expression) func() bool {
-	return sync.OnceValue(func() bool { return a.publicExpression(expr, nil, map[string]bool{}) })
+// A public member of an authored for_each object can share an instance with a
+// protected sibling. Establish every key on its path before inspecting the
+// member's own provenance. Other repetition expressions require public inputs.
+func (a *expressionReader) publicRepetition(expr hcl.Expression) func(cty.Value, hcl.Traversal) bool {
+	locals := map[string]bool{}
+	whole := sync.OnceValue(func() bool { return a.publicExpression(expr, nil, locals) })
+	constructors := map[hcl.Expression]map[string]hcl.Expression{}
+	return func(instance cty.Value, ref hcl.Traversal) bool {
+		if whole() {
+			return true
+		}
+		if len(ref) < 2 || ref.RootName() != "each" {
+			return false
+		}
+		name, known := objectKey(instance)
+		if !known {
+			return false
+		}
+		source := a.publicObjectMembers(expr, constructors)[name]
+		attr, ok := ref[1].(hcl.TraverseAttr)
+		if source == nil || !ok {
+			return false
+		}
+		if attr.Name == "key" {
+			return true
+		}
+		if attr.Name != "value" {
+			return false
+		}
+		for _, step := range traversalKeys(ref[2:]) {
+			name, known := objectKey(step.index)
+			if !known {
+				return false
+			}
+			source = a.publicObjectMembers(source, constructors)[name]
+			if source == nil {
+				return false
+			}
+		}
+		return a.publicExpression(source, nil, locals)
+	}
+}
+
+func (a *expressionReader) publicObjectMembers(expr hcl.Expression, cache map[hcl.Expression]map[string]hcl.Expression) map[string]hcl.Expression {
+	if members, checked := cache[expr]; checked {
+		return members
+	}
+	cache[expr] = nil // also breaks cycles through local aliases
+	switch e := unwrapExpression(expr).(type) {
+	case *hclsyntax.ScopeTraversalExpr:
+		if tr := e.Traversal; len(tr) == 2 && tr.RootName() == "local" {
+			if attr, ok := tr[1].(hcl.TraverseAttr); ok {
+				cache[expr] = a.publicObjectMembers(a.locals[attr.Name], cache)
+			}
+		}
+	case *hclsyntax.ObjectConsExpr:
+		members := make(map[string]hcl.Expression, len(e.Items))
+		for _, item := range e.Items {
+			v, diags := item.KeyExpr.Value(&hcl.EvalContext{})
+			name, known := objectKey(v)
+			if diags.HasErrors() || !known || !a.publicExpression(item.KeyExpr, nil, map[string]bool{}) {
+				return nil
+			}
+			members[name] = item.ValueExpr
+		}
+		cache[expr] = members
+	}
+	return cache[expr]
 }
 
 func instanceCount(v cty.Value) (int, bool) {
