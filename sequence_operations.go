@@ -18,7 +18,7 @@ func (a *expressionReader) readSequenceOperation(call *hclsyntax.FunctionCallExp
 	if host.IsMarked() {
 		return fromValue(host, origin{Range: call.Range()}, p), true
 	}
-	if host.IsKnown() && (host.IsWhollyKnown() || name != "reverse" && name != "flatten") {
+	if host.IsKnown() && (host.IsWhollyKnown() || name != "reverse" && name != "flatten" && name != "sort") {
 		return value{}, false
 	}
 	arg := call.Args[0]
@@ -27,6 +27,11 @@ func (a *expressionReader) readSequenceOperation(call *hclsyntax.FunctionCallExp
 	// An optional member can carry a mark that the unknown host value has lost.
 	if name == "compact" || name == "distinct" || name == "sort" {
 		if projected, ok := a.readFilteredSequence(call, name, p); ok {
+			// The host can materialize sort's known length as a list of
+			// unknown slots. Those slots cannot locate a mandatory string.
+			if name == "sort" && host.IsKnown() && slices.ContainsFunc(host.AsValueSlice(), func(v cty.Value) bool { return v.IsKnown() || v.IsMarked() }) {
+				return supplementSequence(host, projected, p), true
+			}
 			return projected, true
 		}
 		return value{at: result.at, marked: true}, true
