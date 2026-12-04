@@ -42,7 +42,7 @@ func (a *expressionReader) readMapFallback(call *hclsyntax.FunctionCallExpr, p p
 	defer func() { a.err = prior }()
 	locals := map[string]bool{}
 	for _, expr := range []hcl.Expression{key, obj, fallback} {
-		if !a.publicSources(expr, a.scope, locals, collectionInput) {
+		if !a.publicSources(expr, a.scope, locals, collectionInput) || !a.repeatableInputs(expr) {
 			return value{}, false
 		}
 	}
@@ -95,6 +95,9 @@ func (a *expressionReader) readMapFallback(call *hclsyntax.FunctionCallExpr, p p
 // The winning list and tuple may differ in container type while carrying the
 // same elements in the same positions.
 func (a *expressionReader) commonCoalescelist(call *hclsyntax.FunctionCallExpr, args []cty.Value, p position) (value, bool) {
+	if !a.repeatableInputs(call) {
+		return value{}, false
+	}
 	i := slices.IndexFunc(args, func(v cty.Value) bool { return !v.IsWhollyKnown() })
 	if i < 0 || slices.ContainsFunc(args[i+1:], func(v cty.Value) bool { return !v.IsWhollyKnown() }) {
 		return value{}, false

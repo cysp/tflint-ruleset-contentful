@@ -25,6 +25,7 @@ locals {
   bad = jsonencode({size={min=11,max=3}})
   partial = jsonencode({size={min=11,max=3},message=var.key})
   optional = var.pick ? [local.good] : []
+  mixed = { hidden = var.secret, fallback = endswith(var.key,"x") ? [local.good] : [] }
   terms = concat(local.optional,[local.bad])
   protected_list = sensitive(["unused"])
   public_list = nonsensitive(local.protected_list)
@@ -56,6 +57,8 @@ locals {
 		{"nested mark through container alias", "concat(coalescelist([local.partial],nonsensitive(local.private_child)),[local.bad])", false},
 		{"released typed container", "coalescelist([local.partial],nonsensitive(var.words))", true},
 		{"released public partial container", "coalescelist([local.partial],nonsensitive([local.partial]))", true},
+		{"public host guard in selected member", `coalescelist([local.partial], local.mixed.fallback)`, true},
+		{"sensitive host guard", `coalescelist([local.partial], endswith(var.secret,"x") ? [local.good] : [])`, false},
 		{"known host result", "coalescelist([local.partial],[filebase64(\"note.txt\")])", true},
 		{"protected host path", "coalescelist([local.partial],[filebase64(sensitive(\"note.txt\"))])", false},
 		{"unreleased local input", "concat(coalescelist([jsonencode({size={min=1,max=2},message=var.key})],[var.secret]),[local.bad])", false},
