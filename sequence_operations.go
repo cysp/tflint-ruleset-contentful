@@ -18,6 +18,9 @@ func (a *expressionReader) readSequenceOperation(call *hclsyntax.FunctionCallExp
 	if host.IsMarked() {
 		return fromValue(host, origin{Range: call.Range()}, p), true
 	}
+	if name == "toset" || name == "tolist" {
+		return a.readSetConversion(call, host, p)
+	}
 	if host.IsKnown() && (host.IsWhollyKnown() || name != "reverse" && name != "flatten" && name != "sort") {
 		return value{}, false
 	}
@@ -54,8 +57,6 @@ func (a *expressionReader) readSequenceOperation(call *hclsyntax.FunctionCallExp
 		}
 		return input, true
 	}
-	// Ordinary conversion tracing handles known lists and sets. Only their
-	// protection can be recovered here when the host conversion is unknown.
 	if name != "reverse" || input.kind != "array" || input.set {
 		return value{}, false
 	}
@@ -69,6 +70,54 @@ func (a *expressionReader) readSequenceOperation(call *hclsyntax.FunctionCallExp
 		result.lastGap = n - *input.firstGap
 	}
 	return supplementSequence(host, result, p), true
+}
+
+// A set with exactly one element cannot reorder or coalesce its member.
+// Trace the unchanged element at the consumer's schema position. The set
+// itself still rejects indexing until Terraform converts it to a list.
+func (a *expressionReader) readSetConversion(call *hclsyntax.FunctionCallExpr, host cty.Value, p position) (value, bool) {
+	arg := call.Args[0]
+	raw := a.evaluate(arg)
+	at := origin{Range: call.Range()}
+	if strings.TrimPrefix(call.Name, "core::") == "toset" && !raw.IsWhollyKnown() {
+		// A conditional sequence can lose its nested marks until a binding
+		// selects an arm. Terraform promotes those marks to the entire set.
+		var source hcl.Expression = arg
+		if c, ok := unwrapExpression(arg).(*hclsyntax.ConditionalExpr); ok {
+			if branch := a.selectedBranch(c, nil); branch != nil {
+				source = branch
+			}
+		}
+		if !a.publicSources(source, a.scope, map[string]bool{}, true) {
+			return value{at: at, marked: true}, true
+		}
+	}
+	if host.IsWhollyKnown() {
+		return value{}, false
+	}
+	input := a.read(arg, p)
+	if input.marked {
+		return input, true
+	}
+	if !raw.IsKnown() || raw.IsMarked() || raw.IsNull() || !host.IsKnown() || host.IsNull() {
+		return value{}, false
+	}
+	source, target := raw.Type(), host.Type()
+	if !target.IsSetType() && !(target.IsListType() && source.IsSetType()) {
+		return value{}, false
+	}
+	if !source.IsSetType() && !source.IsListType() && !source.IsTupleType() {
+		return value{}, false
+	}
+	if raw.LengthInt() != 1 || host.LengthInt() != 1 || !raw.AsValueSlice()[0].Type().Equals(target.ElementType()) {
+		return value{}, false
+	}
+	if input.kind != "array" || input.firstGap != nil || len(input.elements) != 1 {
+		return value{}, false
+	}
+	child := input.placedElement(0)
+	child.partialSetMember = false
+	return value{kind: "array", at: at, set: target.IsSetType(), elements: []value{child}}, true
 }
 
 // Reverse and flatten preserve their leaves' types. The host can know a field

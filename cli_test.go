@@ -213,6 +213,7 @@ func TestTFLint(t *testing.T) {
 	t.Run("partial sequences", testPartialSequences)
 	t.Run("coalescelist", testCoalescelist)
 	t.Run("chunklist", testChunklist)
+	t.Run("singleton set", testSingletonSet)
 	t.Run("sequence operations", testSequenceOperations)
 	t.Run("partial JSON sequences", testPartialJSONSequences)
 	t.Run("conditional agreement", testConditionalAgreement)
