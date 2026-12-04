@@ -40,9 +40,10 @@ func (a *expressionReader) readSequenceSelection(expr *hclsyntax.FunctionCallExp
 		if !ok || key.selectKey {
 			return value{}, false
 		}
-		// The outermost constructor always returns a sequence. Its element
-		// schema is shared by all numeric indexes.
-		if i == 0 && element == nil {
+		// Every slot in an ordered sequence uses the same element schema.
+		// Keep the index for selection below, and retain object attribute
+		// names (including numeric strings) in the projection.
+		if key.sequenceSlot || i == 0 && element == nil {
 			k = ""
 		}
 		p = selectedPosition{key: k, child: p}
