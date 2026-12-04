@@ -244,6 +244,7 @@ func TestTFLint(t *testing.T) {
 	t.Run("compact partial strings", testCompactPartialStrings)
 	t.Run("coalescelist", testCoalescelist)
 	t.Run("shared fallback", testFallback)
+	t.Run("zipmap", testZipmap)
 	t.Run("chunklist", testChunklist)
 	t.Run("singleton set", testSingletonSet)
 	t.Run("sequence operations", testSequenceOperations)

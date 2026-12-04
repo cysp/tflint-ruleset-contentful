@@ -145,6 +145,7 @@ type expressionReader struct {
 	objectSources     map[hcl.Expression]map[string]hcl.KeyValuePair
 	conversions       map[*hclsyntax.FunctionCallExpr]*collectionConversion
 	projections       map[*hclsyntax.ForExpr]*forProjection
+	zipmaps           map[*hclsyntax.FunctionCallExpr]*zipmapProjection
 	runner            tflint.Runner
 	childModule       bool
 	rootVars          map[string]inputProtection
