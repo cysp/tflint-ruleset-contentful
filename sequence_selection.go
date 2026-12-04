@@ -182,6 +182,13 @@ func (a *expressionReader) readSlice(call *hclsyntax.FunctionCallExpr, p positio
 	if !lo || !hi || start < 0 || end < start {
 		return value{}, false
 	}
+	// A slice needs fixed slots. The public host length can locate a known
+	// suffix even when the projected middle contains only guaranteed rows.
+	if seq.firstGap != nil && end > *seq.firstGap {
+		if host := a.evaluate(call.Args[0]); host.IsKnown() {
+			seq = supplementSequence(host, seq, p)
+		}
+	}
 	if seq.kind != "array" || seq.set || end > len(seq.elements) {
 		return value{}, false
 	}

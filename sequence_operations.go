@@ -41,6 +41,9 @@ func (a *expressionReader) readSequenceOperation(call *hclsyntax.FunctionCallExp
 	}
 	if name == "flatten" {
 		result.tuple = true
+		if a.appendGroupedValues(&result, arg, p) {
+			return supplementGroupedRows(host, result, p), true
+		}
 		if !a.appendFlattened(&result, arg, p) {
 			if host.IsKnown() {
 				return fromValue(host, result.at, p), true
@@ -179,9 +182,6 @@ func (a *expressionReader) appendFlattened(out *value, expr hcl.Expression, p po
 	if raw.IsMarked() || raw.IsNull() {
 		return false
 	}
-	if a.appendGroupedValues(out, expr, p) {
-		return true
-	}
 	if items, diags := hcl.ExprList(expr); !diags.HasErrors() {
 		for _, item := range items {
 			v := a.evaluate(item)
@@ -190,7 +190,7 @@ func (a *expressionReader) appendFlattened(out *value, expr hcl.Expression, p po
 			case !v.IsKnown() && typ == cty.DynamicPseudoType:
 				return false
 			case !v.IsNull() && mayBeSequence(typ):
-				if !a.appendFlattened(out, item, p) {
+				if !a.appendGroupedValues(out, item, p) && !a.appendFlattened(out, item, p) {
 					return false
 				}
 			default:

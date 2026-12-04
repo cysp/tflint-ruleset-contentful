@@ -816,7 +816,7 @@ func (a *expressionReader) readRows(e *hclsyntax.ForExpr, rows *forRows, p posit
 	if host != cty.NilVal && result.firstGap != nil {
 		// Intermediate lengths can leave the supplying row ambiguous. Keep
 		// the host's known slots and trace only positions that still align.
-		return supplementSequence(host, result, p)
+		return supplementGroupedRows(host, result, p)
 	}
 	return result
 }

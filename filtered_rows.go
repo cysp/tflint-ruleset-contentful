@@ -85,6 +85,9 @@ func (a *expressionReader) appendGroupedValues(out *value, expr hcl.Expression, 
 	if call == nil || len(call.Args) != 1 {
 		return false
 	}
+	if v := a.evaluate(expr); v.IsMarked() || v.IsNull() {
+		return false
+	}
 	f, scope := a.forSource(call.Args[0])
 	if f == nil || !f.Group {
 		return false
@@ -109,4 +112,74 @@ func (a *expressionReader) appendGroupedValues(out *value, expr hcl.Expression, 
 	// elements retain their original sources for intrinsic validation errors.
 	out.use = &out.at
 	return true
+}
+
+// The required rows form an ordered subsequence of the host slots. Earliest
+// and latest compatible placements bound each row without choosing a filter
+// result. A known or protected host slot retains its own evidence.
+func supplementGroupedRows(host cty.Value, projected value, p position) value {
+	observed := supplementSequence(host, projected, p)
+	if observed.kind != "array" || !observed.hasFixedPositions() || projected.firstGap == nil || *projected.firstGap >= projected.lastGap {
+		return observed
+	}
+	delta := len(observed.elements) - len(projected.elements)
+	if delta <= 0 {
+		return observed
+	}
+	start, end := *projected.firstGap, projected.lastGap
+	bounds := make([]struct{ lo, hi int }, end-start)
+	slot := start
+	for i := range bounds {
+		for slot < end+delta && conflictsWith(projected.elements[start+i], observed.elements[slot]) {
+			slot++
+		}
+		if slot == end+delta {
+			return observed
+		}
+		bounds[i].lo = slot
+		slot++
+	}
+	slot = end + delta - 1
+	for i := range slices.Backward(bounds) {
+		for slot >= bounds[i].lo && conflictsWith(projected.elements[start+i], observed.elements[slot]) {
+			slot--
+		}
+		if slot < bounds[i].lo {
+			return observed
+		}
+		bounds[i].hi = slot
+		slot--
+	}
+
+	slots := host.AsValueSlice()
+	result := observed
+	result.elements = nil
+	copied := 0
+	for i := 0; i < len(bounds); {
+		lo, hi := bounds[i].lo, bounds[i].hi
+		next := i + 1
+		for next < len(bounds) && bounds[next].lo <= hi {
+			hi = bounds[next].hi
+			next++
+		}
+		if lo == hi {
+			observed.elements[lo] = supplementValue(slots[lo], observed.elements[lo], projected.placedElement(start+i))
+		} else if !slices.ContainsFunc(slots[lo:hi+1], func(v cty.Value) bool { return v.IsKnown() || v.IsMarked() }) {
+			// This span contributes no public slot values. Keep its guaranteed
+			// rows in order, with gaps at both ends to withhold their indexes.
+			result.elements = append(result.elements, observed.elements[copied:lo]...)
+			result.addGap(len(result.elements))
+			for j := i; j < next; j++ {
+				result.elements = append(result.elements, projected.placedElement(start+j))
+			}
+			result.addGap(len(result.elements))
+			copied = hi + 1
+		}
+		i = next
+	}
+	if copied == 0 {
+		return observed
+	}
+	result.elements = append(result.elements, observed.elements[copied:]...)
+	return result
 }
