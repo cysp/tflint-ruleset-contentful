@@ -47,7 +47,7 @@ func (a *expressionReader) inputContext(e hcl.Expression, nativeRefs bool, read 
 			continue
 		}
 		v := cty.DynamicVal
-		publicRootInput := root == "var" && a.rootVars[attr.Name] == publicInput
+		publicRootInput := root == "var" && a.rootVars[attr.Name].protection == publicInput
 		if !nativeRefs && !publicRootInput {
 			// An embedded reference has no addressable SDK source. A module
 			// caller can mark its argument independently of the declaration.

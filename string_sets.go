@@ -232,6 +232,9 @@ func (a *expressionReader) setOperandMembers(e hcl.Expression, p position, budge
 	}
 	if cond, ok := e.(*hclsyntax.ConditionalExpr); ok {
 		if branch := a.selectedBranch(cond, nil); branch != nil {
+			if !a.stableIterationSource(cond.Condition, a.evaluate(cond.Condition).RawEquals) {
+				return nil, false
+			}
 			*budget--
 			return a.setOperandMembers(branch, p, budget)
 		}
@@ -257,7 +260,7 @@ func (a *expressionReader) setOperandMembers(e hcl.Expression, p position, budge
 		}
 		knownString = converted.Type().ElementType() == cty.String
 	}
-	input := filterInput{remaining: *budget, allStrings: true, set: true}
+	input := filterInput{remaining: *budget, allStrings: true, set: true, verifyInputs: true}
 	if _, ok := a.collectFilterInput(source, p, &input); !ok || input.nonprimitive {
 		return nil, false
 	}

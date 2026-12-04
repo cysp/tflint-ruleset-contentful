@@ -39,7 +39,7 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 	}
 	module, err := runner.GetModuleContent(&hclext.BodySchema{Blocks: []hclext.BlockSchema{
 		{Type: "locals", Body: &hclext.BodySchema{Mode: hclext.SchemaJustAttributesMode}},
-		{Type: "variable", LabelNames: []string{"name"}, Body: &hclext.BodySchema{Attributes: []hclext.AttributeSchema{{Name: "sensitive"}, {Name: "ephemeral"}}}},
+		{Type: "variable", LabelNames: []string{"name"}, Body: &hclext.BodySchema{Attributes: []hclext.AttributeSchema{{Name: "sensitive"}, {Name: "ephemeral"}, {Name: "nullable"}}}},
 	}}, opts)
 	if err != nil {
 		return err
@@ -48,11 +48,11 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 	if err != nil {
 		return err
 	}
-	reader := expressionReader{runner: runner, files: sources.files, childModule: !path.IsRoot(), locals: map[string]hcl.Expression{}, rootVars: map[string]inputProtection{}}
+	reader := expressionReader{runner: runner, files: sources.files, childModule: !path.IsRoot(), locals: map[string]hcl.Expression{}, rootVars: map[string]rootVariable{}}
 	for _, block := range module.Blocks {
 		if block.Type == "variable" {
 			if path.IsRoot() {
-				reader.rootVars[block.Labels[0]] = variableProtection(block.Body.Attributes)
+				reader.rootVars[block.Labels[0]] = declaredRootVariable(block.Body.Attributes)
 			}
 			continue
 		}
@@ -112,22 +112,35 @@ const (
 	publicInput
 )
 
-func variableProtection(flags hclext.Attributes) inputProtection {
-	result := publicInput
-	for name, flag := range flags {
+type rootVariable struct {
+	protection inputProtection
+	nonNull    bool // TFLint can omit this refinement from an unknown root input.
+}
+
+func declaredRootVariable(attrs hclext.Attributes) rootVariable {
+	decl := rootVariable{protection: publicInput}
+	if nullable := attrs["nullable"]; nullable != nil {
+		v, d := nullable.Expr.Value(nil)
+		decl.nonNull = !d.HasErrors() && v.RawEquals(cty.False)
+	}
+	for _, name := range []string{"sensitive", "ephemeral"} {
+		flag := attrs[name]
+		if flag == nil {
+			continue
+		}
 		v, d := flag.Expr.Value(nil)
 		if d.HasErrors() {
-			return opaqueInput
+			return rootVariable{}
 		}
 		if v.RawEquals(cty.False) {
 			continue
 		}
 		if name != "sensitive" || !v.RawEquals(cty.True) {
-			return opaqueInput
+			return rootVariable{}
 		}
-		result = sensitiveInput
+		decl.protection = sensitiveInput
 	}
-	return result
+	return decl
 }
 
 type resourceSource struct {

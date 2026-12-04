@@ -9,7 +9,7 @@ import (
 )
 
 func TestExpandedSetPredicateCache(t *testing.T) {
-	reader := expressionReader{rootVars: map[string]inputProtection{"pick": publicInput}}
+	reader := expressionReader{rootVars: map[string]rootVariable{"pick": {protection: publicInput}}}
 	// Two decoded templates can have identical source ranges and distinct sets.
 	for i, tc := range []struct {
 		expr string

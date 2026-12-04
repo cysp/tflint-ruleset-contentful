@@ -248,6 +248,7 @@ func (a *expressionReader) booleanFold(e hcl.Expression, anyTrue bool, budget *i
 		if err != nil || !b.IsKnown() || b.IsMarked() {
 			return false
 		}
+		// True proves anytrue. False (including null) disproves alltrue.
 		if (!b.IsNull() && b.True()) == anyTrue {
 			possible = true
 			required = required || !optional
@@ -255,11 +256,11 @@ func (a *expressionReader) booleanFold(e hcl.Expression, anyTrue bool, budget *i
 		return true
 	}
 	if f, ok := e.(*hclsyntax.ForExpr); ok {
-		if !a.visitPartialRows(f, true, budget, visit) {
+		if !a.visitPartialRows(f, foldRowValues, budget, visit) {
 			return cty.NilVal
 		}
 	} else {
-		input := a.iterationTerms(e, true, budget)
+		input := a.iterationTerms(e, foldRowValues, budget)
 		if input == nil {
 			return cty.NilVal
 		}
