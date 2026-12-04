@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.4](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.3...v0.2.4) (2026-12-04)
+
+
+### Bug fixes
+
+* follow released container sources through local aliases ([f9ee315](https://github.com/cysp/tflint-ruleset-contentful/commit/f9ee315cc174caf4256e9b66a9211d216bc28f3a))
+* honor explicit sensitivity releases in collection sources ([0bb1733](https://github.com/cysp/tflint-ruleset-contentful/commit/0bb17332ea744b32df11802ac8747e1bdbad8478))
+* retain the single unchanged member of a set conversion ([ff0ff98](https://github.com/cysp/tflint-ruleset-contentful/commit/ff0ff98be4d6af69a17a88a7238370b275762a9f))
+* trace the first guaranteed nonempty coalescelist argument ([c3b5f7f](https://github.com/cysp/tflint-ruleset-contentful/commit/c3b5f7fe267266b8128cda2dd470a2bce9714eca))
+* trace validation sources through known chunklist boundaries ([e55880d](https://github.com/cysp/tflint-ruleset-contentful/commit/e55880db5fe8cdb4e2510aa17e32bd0ae76e3e51))
+
+
+### Documentation
+
+* describe validation coverage through collection operations ([04fd51c](https://github.com/cysp/tflint-ruleset-contentful/commit/04fd51cd7bb38e8f2b4369a08dad54052097ef5a))
+
 ## [0.2.3](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.2...v0.2.3) (2026-12-04)
 
 
