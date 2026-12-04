@@ -79,6 +79,16 @@ locals {
 			t.Setenv("TF_VAR_mark", "italic")
 			lint(t, root)
 		})
+		t.Run("nested numeric object attributes remain distinct", func(t *testing.T) {
+			const expr = `flatten(local.tables)[0]`
+			source := replaceOnce(t, template, rules, "["+expr+`["0"],`+expr+`["1"]]`)
+			source += "\nlocals { tables = concat([[{\"0\"=local.private_rule,\"1\"=local.public_rule}]], []) }\n"
+			writeFile(t, path, source)
+			lintSpans(t, root, "main.tf", source, map[string]string{"size.max must be at least min": "3"})
+			writeFile(t, path, replaceOnce(t, source, "min=8,max=3", "min=1,max=3"))
+			lint(t, root)
+		})
+
 		t.Run("field context follows each consumer", func(t *testing.T) {
 			source := replaceOnce(t, template, "size={min=8,max=3}", "range={min=8}")
 			writeFile(t, path, source)

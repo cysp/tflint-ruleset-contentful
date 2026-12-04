@@ -526,8 +526,9 @@ func (a *expressionReader) unmarkedKeys(pairs []hcl.KeyValuePair) []cty.Value {
 
 // A key and its value are independently authored expressions in an HCL object.
 type sourceStep struct {
-	index     cty.Value
-	selectKey bool
+	index        cty.Value
+	selectKey    bool
+	sequenceSlot bool // known list or tuple position, never an object attribute
 }
 
 func (a *expressionReader) selectExpression(e hcl.Expression, step sourceStep) (selected hcl.Expression, marked bool) {

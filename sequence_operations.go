@@ -239,7 +239,7 @@ func (a *expressionReader) appendStoredLeaves(out *value, expr hcl.Expression, a
 		}
 		for it := actual.ElementIterator(); it.Next(); {
 			key, child := it.Element()
-			if !a.appendStoredLeaves(out, expr, child, append(path, sourceStep{index: key}), leaf) {
+			if !a.appendStoredLeaves(out, expr, child, append(path, sourceStep{index: key, sequenceSlot: true}), leaf) {
 				return false
 			}
 		}
