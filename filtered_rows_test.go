@@ -47,6 +47,44 @@ locals {
 		})
 	}
 
+	t.Run("scoped prefix selects a fixed position", func(t *testing.T) {
+		const definitions = `
+variable "prefix" { type=string }
+locals {
+  good=jsonencode({size={min=1,max=2},message=var.mark})
+  bad=jsonencode({size={min=8,max=2},message=var.mark})
+  rows=[
+    {word="visible", keep=false, v=local.good},
+    {word="always", keep=true, v=local.bad},
+    {word="hidden", keep=false, v=local.good},
+  ]
+  grouped={for r in local.rows : "s"=>r.v... if r.keep || PREDICATE}
+}
+`
+		for _, tc := range []struct {
+			predicate string
+			bad       bool
+		}{
+			{`startswith(r.word,"hi")`, true},
+			{`startswith(r.word,"vi")`, false},
+			{`substr(r.word,0,2)=="hi"`, true},
+			{`substr(r.word,0,2)=="vi"`, false},
+			{`startswith(r.word,var.prefix)`, false},
+			{`startswith(r.word,sensitive("hi"))`, false},
+		} {
+			t.Run(tc.predicate, func(t *testing.T) {
+				src := replaceOnce(t, fixtureSource, title, "[local.grouped.s[0]]") + replaceOnce(t, definitions, "PREDICATE", tc.predicate)
+				writeFile(t, path, src)
+				command(t, root, 0, "terraform", "validate")
+				if tc.bad {
+					lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
+					writeFile(t, path, replaceOnce(t, src, "min=8,max=2", "min=1,max=2"))
+				}
+				lint(t, root)
+			})
+		}
+	})
+
 	t.Run("host resolves grouped filter", func(t *testing.T) {
 		const defs = `
 variable "prefix" { type=string }
@@ -54,7 +92,7 @@ locals {
   good=jsonencode({size={min=1,max=2}})
   bad=jsonencode({size={min=8,max=2}})
   rows=[{v=local.good,force=true,word="other"},{v=local.bad,force=false,word="visible"}]
-  grouped={for r in local.rows:"s"=>r.v... if r.force ? true : startswith(r.word,var.prefix)}
+  grouped={for r in local.rows:"s"=>r.v... if r.force ? true : strcontains(r.word,var.prefix)}
 }
 `
 		source := replaceOnce(t, fixtureSource, title, "local.grouped.s") + defs

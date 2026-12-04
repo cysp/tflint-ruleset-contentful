@@ -17,7 +17,7 @@ locals {
   good = jsonencode({size={min=1,max=8},message=var.mark})
   bad = jsonencode({size={min=8,max=2},message=var.mark})
   rows = [{rule=local.good, force=false, word="visible"}, {rule=local.bad, force=true, word="other"}, {rule=local.good, force=false, word="hidden"}]
-  grouped = {for r in local.rows : "s" => r.rule... if r.force ? true : startswith(r.word,var.pick ? "vis":"hid")}
+  grouped = {for r in local.rows : "s" => r.rule... if r.force ? true : strcontains(r.word,var.pick ? "vis":"hid")}
 }
 `
 	const issue = "size.max must be at least min"
@@ -72,6 +72,8 @@ locals {
 	for _, expr := range []string{"local.grouped.s", "flatten(values(local.grouped))"} {
 		t.Run("intrinsic and contextual identity "+expr, func(t *testing.T) {
 			source := replaceOnce(t, base, original, expr)
+			// Both field types used below accept this independent control rule.
+			source = replaceOnce(t, source, "size={min=1,max=8}", "unique=true")
 			field := `{id="other",name="Other",type="Symbol",required=true,localized=false,validations=` + expr + `}`
 			source = replaceOnce(t, source, "    local.rich_field,", "    "+field+",\n    local.rich_field,")
 			writeFile(t, path, source)

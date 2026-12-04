@@ -133,7 +133,7 @@ locals {
   cap=can(tonumber(local.selected)) ? 2 : 10
 }
 `
-	const public = `[for word in [var.public_word] : jsonencode({size={min=8,max=startswith(word,"vis") ? 1 : 9}})]`
+	const public = `[for word in [var.public_word] : jsonencode({size={min=8,max=strcontains(word,"vis") ? 1 : 9}})]`
 	const private = `[jsonencode({size={min=9,max=local.cap}})]`
 	const call = "reverse(concat(" + private + "," + public + "))"
 	source := replaceOnce(t, readFile(t, path), original, call) + definitions

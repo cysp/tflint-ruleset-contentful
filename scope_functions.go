@@ -43,6 +43,21 @@ var pureFunctions = func() map[string]function.Function {
 				}
 			},
 		}),
+		"startswith": function.New(&function.Spec{
+			Params:       []function.Parameter{{Name: "string", Type: cty.String, AllowUnknown: true}, {Name: "prefix", Type: cty.String}},
+			Type:         function.StaticReturnType(cty.Bool),
+			RefineResult: (*cty.RefinementBuilder).NotNull,
+			Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
+				word, prefix := args[0], args[1].AsString()
+				// cty exposes the entire known string or the known leading
+				// bytes of an unknown string. TFLint can use either.
+				known := word.Range().StringPrefix()
+				if !word.IsKnown() && len(known) < len(prefix) {
+					return cty.UnknownVal(cty.Bool), nil
+				}
+				return cty.BoolVal(strings.HasPrefix(known, prefix)), nil
+			},
+		}),
 		"sensitive": function.New(&function.Spec{
 			Params: []function.Parameter{{Name: "value", Type: cty.DynamicPseudoType, AllowMarked: true, AllowUnknown: true, AllowNull: true, AllowDynamicType: true}},
 			Type:   func(args []cty.Value) (cty.Type, error) { return args[0].Type(), nil },
