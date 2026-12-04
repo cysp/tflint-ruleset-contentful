@@ -91,13 +91,25 @@ locals {
 	})
 
 	t.Run("unresolved conversions and protected operands", func(t *testing.T) {
+		// A failed string operand has no proven Boolean type. A successful
+		// comparison or predicate can still depend on protected inputs.
+		for _, right := range []string{
+			`file("absent.txt")`,
+			`(sensitive(var.pick)==true)`,
+			`can(tonumber(var.secret))`,
+		} {
+			t.Run(right, func(t *testing.T) {
+				src := replaceOnce(t, base, "validations = local.rules", `validations = [(contains(local.ids,"SITE") || `+right+`) ? local.bad : local.good]`)
+				writeFile(t, path, src)
+				lint(t, root)
+			})
+		}
+
 		for _, guard := range []string{
 			`contains(local.ids,"HELP") || file("absent.txt")==""`,
 			`contains(local.ids,"GONE") || file("absent.txt")==""`,
 			`contains(local.ids,"SITE") || (var.pick ? "invalid" : "true")`,
 			`contains(local.ids,"SITE") || [true]`,
-			`contains(local.ids,"SITE") || (sensitive(var.pick)==true)`,
-			`contains(local.ids,"SITE") || can(tonumber(var.secret))`,
 		} {
 			src := replaceOnce(t, base, "validations = local.rules", "validations = try([("+guard+") ? local.bad : local.good],[local.good])")
 			writeFile(t, path, src)
