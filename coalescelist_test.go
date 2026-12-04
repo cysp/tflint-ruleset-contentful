@@ -21,6 +21,7 @@ locals {
   partial = jsonencode({size={min=11,max=3},message=var.key})
   optional = var.pick ? [local.good] : []
   terms = concat(local.optional,[local.bad])
+  released = nonsensitive(var.secret)
 }
 `
 	base := readFile(t, path)
@@ -41,6 +42,9 @@ locals {
 		{"possibly protected sibling of result", "concat(coalescelist([local.good],var.pick ? [sensitive(local.good)] : []),[local.bad])", false},
 		{"declassified unused fallback", "concat(coalescelist([jsonencode({size={min=1,max=2},message=var.key})],[nonsensitive(sensitive(\"unused\"))]),[local.bad])", true},
 		{"marked unused fallback", "concat(coalescelist([jsonencode({size={min=1,max=2},message=var.key})],[sensitive(\"unused\")]),[local.bad])", false},
+		{"released local fallback", "concat(coalescelist([jsonencode({size={min=1,max=2},message=var.key})],[local.released]),[local.bad])", true},
+		{"unreleased local input", "concat(coalescelist([jsonencode({size={min=1,max=2},message=var.key})],[var.secret]),[local.bad])", false},
+		{"release preserves nested marks", "concat(coalescelist([local.partial],nonsensitive(sensitive([sensitive(\"unused\")]))),[local.bad])", false},
 		{"invalid later argument", "try(coalescelist([local.partial], 1), [local.good])", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,4 +60,11 @@ locals {
 			lint(t, root)
 		})
 	}
+	t.Run("release preserves ephemerality", func(t *testing.T) {
+		const expression = "concat(coalescelist([local.partial],[nonsensitive(var.temporary)]),[local.bad])"
+		source := replaceOnce(t, base, original, expression) + defs + "\nvariable \"temporary\" {\n  type = string\n  ephemeral = true\n}\n"
+		writeFile(t, path, source)
+		t.Setenv("TF_VAR_temporary", "example")
+		lint(t, root)
+	})
 }

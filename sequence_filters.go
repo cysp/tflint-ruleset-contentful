@@ -42,7 +42,11 @@ type filterInput struct {
 // All three operations promote marks on any input element to the entire result.
 // Inspect every possible segment for marks before retaining a mandatory term.
 func (a *expressionReader) readFilteredSequence(call *hclsyntax.FunctionCallExpr, name string, p position) (value, bool) {
-	if !a.publicSources(call.Args[0], a.scope, map[string]bool{}, name == "sort") {
+	policy := publicOnly
+	if name == "sort" {
+		policy = collectionInput
+	}
+	if !a.publicSources(call.Args[0], a.scope, map[string]bool{}, policy) {
 		return value{}, false
 	}
 	prior := a.err

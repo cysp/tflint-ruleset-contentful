@@ -26,16 +26,8 @@ func (a *expressionReader) readCoalescelist(call *hclsyntax.FunctionCallExpr, p 
 	if !partial {
 		return value{}, false
 	}
-	locals := map[string]bool{}
-	for i, expr := range call.Args {
-		// A closed, fully evaluated argument already has its final marks,
-		// including the effect of an explicit nonsensitive call.
-		if args[i].IsWhollyKnown() && len(expr.Variables()) == 0 {
-			continue
-		}
-		if !a.publicSources(expr, a.scope, locals, true) {
-			return value{at: at, marked: true}, true
-		}
+	if !a.publicSources(call, a.scope, map[string]bool{}, collectionInput) {
+		return value{at: at, marked: true}, true
 	}
 	if host.IsWhollyKnown() {
 		return value{}, false

@@ -19,6 +19,7 @@ locals {
   rule = jsonencode({size={min=9,max=2},message=var.note})
   single = toset([local.rule])
   good = jsonencode({size={min=1,max=10}})
+  released = nonsensitive(var.secret)
 }
 `
 	root := fixture(t)
@@ -35,6 +36,8 @@ locals {
 		{"ambiguous first position", "[tolist(toset([local.rule, local.good]))[0]]", false},
 		{"coerced member", `[jsonencode({in=tolist(toset([var.pick ? 2 : "gold"]))})]`, false},
 		{"optional only member", "tolist(toset(var.pick ? [local.rule] : []))", false},
+		{"released local in member", "concat(tolist(toset([jsonencode({size={min=1,max=2},message=join(\"\",[var.note,local.released])})])),[local.rule])", true},
+		{"protected local in member", "concat(tolist(toset([jsonencode({size={min=1,max=2},message=join(\"\",[var.note,var.secret])})])),[local.rule])", false},
 		{"declassified set", "concat(tolist(nonsensitive(toset(var.pick ? [sensitive(local.good)] : [local.good]))), [local.rule])", true},
 		{"protected choice of mark", "concat(tolist(toset([var.pick ? sensitive(local.good) : local.good])), [local.rule])", false},
 		{"protected choice of list", "concat(tolist(toset(var.pick ? [sensitive(local.good)] : [local.good])), [local.rule])", false},
@@ -51,6 +54,13 @@ locals {
 			lint(t, root)
 		})
 	}
+	t.Run("release preserves ephemerality", func(t *testing.T) {
+		const rules = `concat(tolist(toset([jsonencode({size={min=1,max=2},message=join("",[var.note,nonsensitive(var.temporary)])})])),[local.rule])`
+		source := replaceOnce(t, base, original, rules) + "\nvariable \"temporary\" {\n  type = string\n  ephemeral = true\n}\n"
+		writeFile(t, file, source)
+		t.Setenv("TF_VAR_temporary", "example")
+		lint(t, root)
+	})
 	t.Run("host file path", func(t *testing.T) {
 		writeFile(t, filepath.Join(root, "note.txt"), "ok")
 		const rules = `concat(tolist(toset([jsonencode({size={min=1,max=2},message=join("",[var.note,file("note.txt")])})])), [local.rule])`
