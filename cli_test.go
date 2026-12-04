@@ -298,6 +298,24 @@ resource "contentful_content_type" "other" {
 		lint(t, root, "valid JSON", "got null", "got array")
 	})
 
+	t.Run("raw and Terraform numeric precision", func(t *testing.T) {
+		root := fixture(t)
+		main := filepath.Join(root, "main.tf")
+		control := readFile(t, main)
+		aboveOne := "1." + strings.Repeat("0", 199) + "1"
+		raw := strconv.Quote(`{"size":{"min":` + aboveOne + `,"max":1}}`)
+		// Terraform rounds the numeric HCL literal to 1 before jsonencode.
+		native := "jsonencode({size={min=" + aboveOne + ",max=1}})"
+		source := replaceOnce(t, control, "var.serialized,", raw+", "+native+",")
+		writeFile(t, main, source)
+		command(t, root, 0, "terraform", "validate")
+		lintSpans(t, root, "main.tf", source, map[string]string{
+			`size.min must be a nonnegative integer (at "/size/min")`: raw,
+		})
+		writeFile(t, main, replaceOnce(t, source, raw, strconv.Quote(`{"size":{"min":1,"max":1}}`)))
+		lint(t, root)
+	})
+
 	t.Run("duplicate members", testDuplicateMembers)
 
 	t.Run("sensitive object keys", testSensitiveObjectKeys)

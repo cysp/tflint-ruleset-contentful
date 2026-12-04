@@ -233,7 +233,7 @@ func conflictsWith(a, b value) bool {
 	case "string":
 		return a.str != b.str
 	case "number":
-		return a.number.Cmp(b.number) != 0
+		return a.compareNumber(b) != 0
 	case "object":
 		for k, member := range a.members {
 			if conflictsWith(member, b.members[k]) {
