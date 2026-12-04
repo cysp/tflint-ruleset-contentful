@@ -123,6 +123,8 @@ func (a *expressionReader) compactFixedMembers(call *hclsyntax.FunctionCallExpr,
 		return value{}, false
 	}
 	result := value{kind: "array", at: origin{Range: call.Range()}}
+	// Contextual issues belong to this use; each member keeps its own source.
+	result.use = &result.at
 	for i, v := range raw.AsValueSlice() {
 		// A dynamic value might resolve to a type that compact cannot convert.
 		if v.Type() == cty.DynamicPseudoType && !v.IsNull() {
