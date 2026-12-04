@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.2.3](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.2...v0.2.3) (2026-12-04)
+
+
+### Bug fixes
+
+* compare dateRange timestamps at their authored precision ([f711746](https://github.com/cysp/tflint-ruleset-contentful/commit/f711746e7ef663fc2e3a365633dfe18e5b371fbe))
+* distinguish contextual findings at expanded argument uses ([bd9d8d0](https://github.com/cysp/tflint-ruleset-contentful/commit/bd9d8d019dd1b756dde8acf6c0ea221779399d1b))
+* distinguish independent uses of instance-supplied values ([40051ae](https://github.com/cysp/tflint-ruleset-contentful/commit/40051ae8efb1f7582a188d69158dd125c7f41eba))
+* preserve known validation operands in expanded concat calls ([88acdef](https://github.com/cysp/tflint-ruleset-contentful/commit/88acdeffbaf5aa4df80bbf01f6bf133b61791530))
+* preserve public siblings and protection through partial sort results ([8081a78](https://github.com/cysp/tflint-ruleset-contentful/commit/8081a784c54a082b8f2598ef3b38b08bda2033d3))
+* prove public conditional outcomes in resource instance scope ([5ac8d7b](https://github.com/cysp/tflint-ruleset-contentful/commit/5ac8d7b2501840168b8e55e2f265ee73444371f1))
+* retain mandatory strings through partial sort results ([47f9e19](https://github.com/cysp/tflint-ruleset-contentful/commit/47f9e19804581e7ebf84d129e928f352ab076ad5))
+* trace public instance members beside protected siblings ([0502c9a](https://github.com/cysp/tflint-ruleset-contentful/commit/0502c9ac49edc2d1e74c051d3459ad5672ac6ede))
+* trace validation strings through values in key order ([e896ce7](https://github.com/cysp/tflint-ruleset-contentful/commit/e896ce7e36b6cbc74ee889b37d2dc4da02573398))
+
+
+### Documentation
+
+* explain when partial collection and instance inputs can be checked ([9532a1c](https://github.com/cysp/tflint-ruleset-contentful/commit/9532a1c6176e3963cd47623d12b20a67543ab015))
+
 ## [0.2.2](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.1...v0.2.2) (2026-12-04)
 
 
