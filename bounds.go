@@ -49,7 +49,7 @@ func (a *diagnostics) bounds(v value, k string, required bool) bool {
 		start, end := dates[0], dates[1]
 		switch {
 		case start.hasTime && end.hasTime:
-			reversed = start.instant.After(end.instant)
+			reversed = start.unixSecond > end.unixSecond || start.unixSecond == end.unixSecond && start.fraction > end.fraction
 		case !start.hasZone && !end.hasZone:
 			// ISO calendar components sort chronologically. A shared prefix
 			// leaves the order unresolved at the shorter endpoint's precision.
@@ -63,9 +63,10 @@ func (a *diagnostics) bounds(v value, k string, required bool) bool {
 }
 
 type dateBound struct {
-	instant time.Time
-	hasTime bool
-	hasZone bool
+	unixSecond int64
+	fraction   string
+	hasTime    bool
+	hasZone    bool
 }
 
 func (a *diagnostics) date(v value, label string) dateBound {
@@ -90,8 +91,22 @@ func (a *diagnostics) date(v value, label string) dateBound {
 				break
 			}
 		}
-		return dateBound{instant: t, hasTime: hasTime, hasZone: hasZone}
+		return dateBound{unixSecond: t.Unix(), fraction: fractionalSecond(v.str), hasTime: hasTime, hasZone: hasZone}
 	}
 	a.report(v.at, "%s must contain an ISO date or timestamp", label)
 	return dateBound{}
+}
+
+// time.Parse truncates fractional seconds to nanoseconds. The digits of a
+// validated timestamp sort in decimal order once trailing zeros are removed.
+func fractionalSecond(timestamp string) string {
+	separator := strings.IndexAny(timestamp, ".,")
+	if separator < 0 {
+		return ""
+	}
+	digits := timestamp[separator+1:]
+	if zone := strings.IndexAny(digits, "Z+-"); zone >= 0 {
+		digits = digits[:zone]
+	}
+	return strings.TrimRight(digits, "0")
 }
