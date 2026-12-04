@@ -163,6 +163,35 @@ func checkSpan(t *testing.T, r hcl.Range, filename, source, want string) {
 	}
 }
 
+func sarifIdentities(t *testing.T, root string, n int) map[string]bool {
+	t.Helper()
+	status := 0
+	if n != 0 {
+		status = 2
+	}
+	data := command(t, ".", status, "tflint", "--chdir="+root, "--format=sarif")
+	var report struct {
+		Runs []struct {
+			Results []struct {
+				Message   struct{ Text string }
+				Locations json.RawMessage
+			}
+		}
+	}
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	got := report.Runs[0].Results
+	unique := map[string]bool{}
+	for _, r := range got {
+		unique[r.Message.Text+string(r.Locations)] = true
+	}
+	if len(got) != n || len(unique) != n {
+		t.Fatalf("SARIF has %d results and %d distinct messages/locations, want %d: %s", len(got), len(unique), n, data)
+	}
+	return unique
+}
+
 func TestTFLint(t *testing.T) {
 	plugins := t.TempDir()
 	suffix := ""
@@ -214,6 +243,7 @@ func TestTFLint(t *testing.T) {
 	t.Run("filtered row selections", testFilteredRowSelections)
 	t.Run("compact partial strings", testCompactPartialStrings)
 	t.Run("coalescelist", testCoalescelist)
+	t.Run("shared fallback", testFallback)
 	t.Run("chunklist", testChunklist)
 	t.Run("singleton set", testSingletonSet)
 	t.Run("sequence operations", testSequenceOperations)

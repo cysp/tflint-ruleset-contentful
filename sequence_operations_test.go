@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -156,34 +155,8 @@ locals {
 		source := replaceOnce(t, readFile(t, path), rules, expr) +
 			replaceOnce(t, defs, "size = {min = 8, max = 2}", "in = [true, false]")
 		writeFile(t, path, source)
-		sarif := func(n int) {
-			t.Helper()
-			status := 0
-			if n != 0 {
-				status = 2
-			}
-			data := command(t, ".", status, "tflint", "--chdir="+root, "--format=sarif")
-			var report struct {
-				Runs []struct {
-					Results []struct {
-						Message   struct{ Text string }
-						Locations json.RawMessage
-					}
-				}
-			}
-			if err := json.Unmarshal(data, &report); err != nil {
-				t.Fatal(err)
-			}
-			got := report.Runs[0].Results
-			unique := map[string]bool{}
-			for _, r := range got {
-				unique[r.Message.Text+string(r.Locations)] = true
-			}
-			if len(got) != n || len(unique) != n {
-				t.Fatalf("SARIF has %d results and %d distinct messages/locations, want %d: %s", len(got), len(unique), n, data)
-			}
-		}
-		sarif(2)
+
+		sarifIdentities(t, root, 2)
 		for i, finding := range lint(t, root, wrong, wrong) {
 			checkSpan(t, finding.Range, "main.tf", source, []string{"true", "false"}[i])
 		}
@@ -198,15 +171,15 @@ locals {
 		}
 		corrected := replaceOnce(t, source, "in = [true, false]", `in = ["a", false]`)
 		writeFile(t, path, corrected)
-		sarif(1)
+		sarifIdentities(t, root, 1)
 		writeFile(t, path, replaceOnce(t, corrected, `in = ["a", false]`, `in = ["a", "b"]`))
-		sarif(0)
+		sarifIdentities(t, root, 0)
 
 		// Equal JSON can also come from two different local definitions.
 		other := strings.Replace(source, "? [local.bad]", "? [local.other]", 1) +
 			"\nlocals { other = jsonencode({in = [true,false]}) }\n"
 		writeFile(t, path, other)
-		sarif(2)
+		sarifIdentities(t, root, 2)
 		for i, finding := range lint(t, root, wrong, wrong) {
 			if !strings.Contains(finding.Message, `value path "/in/`+strconv.Itoa(i)+`"`) {
 				t.Fatalf("missing value-relative choice path in %q", finding.Message)
@@ -215,9 +188,9 @@ locals {
 		}
 		other = replaceOnce(t, other, "in = [true, false]", `in = ["a", false]`)
 		writeFile(t, path, other)
-		sarif(1)
+		sarifIdentities(t, root, 1)
 		writeFile(t, path, replaceOnce(t, other, `in = ["a", false]`, `in = ["a", "b"]`))
-		sarif(0)
+		sarifIdentities(t, root, 0)
 	})
 	t.Run("distinct preserves two shared local definitions", func(t *testing.T) {
 		root := fixture(t)

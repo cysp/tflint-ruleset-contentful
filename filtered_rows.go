@@ -11,24 +11,9 @@ import (
 
 // A local declaration has module scope even when its consumer binds an iterator.
 func (a *expressionReader) forSource(e hcl.Expression) (*hclsyntax.ForExpr, iterationScope) {
-	scope := a.scope
-	seen := map[string]bool{}
-	for {
-		e = unwrapExpression(e)
-		if f, ok := e.(*hclsyntax.ForExpr); ok {
-			return f, scope
-		}
-		tr, d := hcl.AbsTraversalForExpr(e)
-		if d.HasErrors() || len(tr) != 2 || tr.RootName() != "local" {
-			return nil, nil
-		}
-		attr, ok := tr[1].(hcl.TraverseAttr)
-		if _, shadowed := scope["local"]; shadowed || !ok || seen[attr.Name] || a.locals[attr.Name] == nil {
-			return nil, nil
-		}
-		seen[attr.Name] = true
-		e, scope = a.locals[attr.Name], nil
-	}
+	e, scope := a.localDefinition(e)
+	f, _ := e.(*hclsyntax.ForExpr)
+	return f, scope
 }
 
 // An absent row can still invalidate an enclosing operation if a later

@@ -203,11 +203,10 @@ func (p schemaPosition) member(key string) position {
 	return jsonValue
 }
 
-// values() copies each map or object member to a sequence element without
-// converting it. Read every member at the consuming element's schema position.
-type valuesPosition struct{ position }
+// Each mapping member is consumed at the same schema position.
+type uniformMembers struct{ position }
 
-func (p valuesPosition) member(string) position { return p.element() }
+func (p uniformMembers) member(string) position { return p.position }
 
 func (a *expressionReader) readValues(call *hclsyntax.FunctionCallExpr, p position, bound boundValue) (value, bool) {
 	if len(call.Args) != 1 {
@@ -217,7 +216,7 @@ func (a *expressionReader) readValues(call *hclsyntax.FunctionCallExpr, p positi
 	if !host.IsKnown() || host.IsNull() || host.IsMarked() || host.IsWhollyKnown() {
 		return value{}, false
 	}
-	input := a.read(call.Args[0], valuesPosition{p})
+	input := a.read(call.Args[0], uniformMembers{p.element()})
 	if input.kind != "object" || input.unknownKeys || len(input.members) != host.LengthInt() {
 		return value{}, false
 	}
@@ -304,6 +303,14 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 			}
 		}
 		return result
+	}
+	if call, ok := e.(*hclsyntax.FunctionCallExpr); ok && !call.ExpandFinal {
+		switch strings.TrimPrefix(call.Name, "core::") {
+		case "lookup", "try":
+			if result, ok := a.readMapFallback(call, p, bound); ok {
+				return result
+			}
+		}
 	}
 	if call := nativeCall(e, "merge"); call != nil && p != encodedRule {
 		return a.readMerge(call, p, bound)
