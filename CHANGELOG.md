@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.8](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.7...v0.2.8) (2026-12-04)
+
+
+### Bug fixes
+
+* agree on selector applicability across field contexts ([996f9ac](https://github.com/cysp/tflint-ruleset-contentful/commit/996f9acde84d5a6f615b9581c4b8d7a958be3b4d))
+* evaluate Boolean folds over finite public collections ([b5e246d](https://github.com/cysp/tflint-ruleset-contentful/commit/b5e246dac3efe5860b4feb2cf6e20ef2fe58c77f))
+* respect decisive public operands in logical expressions ([acf5d0e](https://github.com/cysp/tflint-ruleset-contentful/commit/acf5d0eacd1344a91caf9f04c2dca318cec9541c))
+* verify enclosing bindings before using finite row evidence ([71e2620](https://github.com/cysp/tflint-ruleset-contentful/commit/71e2620ec3ded66c7bb0ae7397e751e317c1286f))
+* verify row and member decisions against public input completions ([f51544e](https://github.com/cysp/tflint-ruleset-contentful/commit/f51544eaead7da7dd157818465e3639157a317db))
+
+
+### Tests
+
+* exercise discarded operand type and protection directly ([017f2ab](https://github.com/cysp/tflint-ruleset-contentful/commit/017f2abbe2e3eb6d98f52854b35157e788a55e83))
+
 ## [0.2.7](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.6...v0.2.7) (2026-12-04)
 
 
