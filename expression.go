@@ -24,17 +24,10 @@ import (
 // only available HCL range is the expression supplying the entire value.
 type origin struct {
 	hcl.Range
-	path           string
-	inputs         []hcl.Range // child-module argument references for a computed value
-	inexact        bool        // the path ends at a collection whose next index is unknown
-	templateSource templateSource
-}
-
-// An escaped JSON template has a single file range. Locate its terms in
-// the decoded template when an output index cannot identify them.
-type templateSource struct {
-	line, column int
-	path         string
+	path    string
+	inputs  []hcl.Range // child-module argument references for a computed value
+	inexact bool        // the path ends at a collection whose next index is unknown
+	source  *origin     // authored term when its position at the use is unknown
 }
 
 var escapePointerToken = strings.NewReplacer("~", "~0", "/", "~1")
@@ -106,7 +99,7 @@ func (v value) hasFixedPositions() bool {
 // retains the child's path at the reference.
 func (v value) placement(fallback origin) origin {
 	if v.use != nil {
-		return *v.use
+		return v.use.withSource(fallback)
 	}
 	return fallback
 }
@@ -358,13 +351,13 @@ func (v *value) placeTemplate(at origin) {
 		if v.kind == "duplicate JSON member" && !at.inexact {
 			at.path += v.at.path
 		}
-		v.at = at.templateOrigin(v.at)
+		v.at = at.withSource(v.at)
 	}
 	if v.keyAt.Filename == decodedTemplateFile {
-		v.keyAt = at.templateOrigin(v.keyAt)
+		v.keyAt = at.withSource(v.keyAt)
 	}
 	if v.use != nil && v.use.Filename == decodedTemplateFile {
-		placed := at.templateOrigin(*v.use)
+		placed := at.withSource(*v.use)
 		v.use = &placed
 	}
 	for k, child := range v.members {
@@ -376,9 +369,9 @@ func (v *value) placeTemplate(at origin) {
 	}
 }
 
-func (o origin) templateOrigin(decoded origin) origin {
-	if o.inexact {
-		o.templateSource = templateSource{line: decoded.Start.Line, column: decoded.Start.Column, path: decoded.path}
+func (o origin) withSource(source origin) origin {
+	if o.inexact && o.source == nil && source.Start.Line != 0 {
+		o.source = &source
 	}
 	return o
 }
