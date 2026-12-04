@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -33,4 +34,29 @@ func testDuplicateMembers(t *testing.T) {
 	lintSpans(t, root, "main.tf", source, spans)
 	writeFile(t, main, replaceOnce(t, control, "var.serialized,", strings.Join(good, ",\n    ")+","))
 	lint(t, root)
+}
+
+func testDistinctJSONNames(t *testing.T) {
+	root := fixture(t)
+	main := filepath.Join(root, "main.tf")
+	control := readFile(t, main)
+	const decomposed, composed = "e\u0301", "\u00e9"
+	for _, tc := range []struct {
+		raw  string
+		keys []string
+	}{
+		{`{"e\u0301":1,"\u00e9":2}`, []string{decomposed, composed}},
+		{`{"enabledMarks":[],"\u00e9":2}`, []string{composed}},
+		{`{"e\u0301":1,"message":null}`, []string{decomposed}},
+		{`{"enabledMarks":[],"message":null}`, nil},
+	} {
+		span := strconv.Quote(tc.raw)
+		source := replaceOnce(t, control, "var.serialized,", span+",")
+		writeFile(t, main, source)
+		want := map[string]string{}
+		for _, key := range tc.keys {
+			want[fmt.Sprintf("unknown validation selector %q (at %q)", key, "/"+key)] = span
+		}
+		lintSpans(t, root, "main.tf", source, want)
+	}
 }

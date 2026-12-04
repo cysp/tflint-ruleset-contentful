@@ -33,7 +33,7 @@ func (v *value) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 			if err != nil {
 				return err
 			}
-			key := cty.NormalizeString(name.String())
+			key := name.String()
 			at := v.at.child(key)
 			child := value{at: at, keyAt: at}
 			if err := child.UnmarshalJSONFrom(d); err != nil {
