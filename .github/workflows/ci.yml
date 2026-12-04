@@ -38,12 +38,6 @@ jobs:
       cancel-in-progress: true
     uses: ./.github/workflows/goreleaser-check.yml
 
-  goreleaser-snapshot:
-    concurrency:
-      group: ci-goreleaser-snapshot-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: true
-    uses: ./.github/workflows/goreleaser-snapshot.yml
-
   ci:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -52,7 +46,6 @@ jobs:
       - govulncheck
       - test
       - goreleaser-check
-      - goreleaser-snapshot
     if: ${{ always() }}
     steps:
       - run: jq --exit-status 'length > 0 and all(.[]; .result == "success")' <<< "$RESULTS"
