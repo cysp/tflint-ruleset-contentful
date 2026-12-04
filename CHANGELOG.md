@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.2.7](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.6...v0.2.7) (2026-12-04)
+
+
+### Bug fixes
+
+* evaluate predicates from finite set membership and cardinality ([841e58e](https://github.com/cysp/tflint-ruleset-contentful/commit/841e58eeec4b974adb2c84d9abc97cc158aaaae6))
+* map mandatory members of partially known sequences ([98ccaaf](https://github.com/cysp/tflint-ruleset-contentful/commit/98ccaafe7c447460123702620e14c65449f3973d))
+* retain nested tuple shape when mapping concat members ([7be3bc3](https://github.com/cysp/tflint-ruleset-contentful/commit/7be3bc35f5cb2cb4c36e93205375eb6dc042d231))
+* reuse membership proofs for expanded set operations ([51bc591](https://github.com/cysp/tflint-ruleset-contentful/commit/51bc5918c31aefa37e1246122735a89ab4daea55))
+* reuse static object member indexes across released rows ([6091731](https://github.com/cysp/tflint-ruleset-contentful/commit/6091731d89a9e39cd42b6c125b20b975c55e1080))
+* trace public validation sources through a sensitivity round trip ([66b41e0](https://github.com/cysp/tflint-ruleset-contentful/commit/66b41e0523b090a89f26cb709eef01366640f5e2))
+* trace validation leaves in stored nested sequences ([de89c37](https://github.com/cysp/tflint-ruleset-contentful/commit/de89c370b7b7c424d01a4d3e67c8bc2758bc8d51))
+
+
+### Performance
+
+* reuse projections for nested sequence indexes ([3eed327](https://github.com/cysp/tflint-ruleset-contentful/commit/3eed327e4e51e4768f3ea626d3073ad45ca45363))
+
+
+### Tests
+
+* check the shared module set cache after integration ([cfe9e8f](https://github.com/cysp/tflint-ruleset-contentful/commit/cfe9e8fe95a2abb70e4009611c8d9fec78fc7b81))
+
+
+### Refactoring
+
+* share finite set sources across collection conversions ([5ee6d79](https://github.com/cysp/tflint-ruleset-contentful/commit/5ee6d7964cc76890c6b48ff260c3a7bae40ad025))
+
 ## [0.2.6](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.5...v0.2.6) (2026-12-04)
 
 
