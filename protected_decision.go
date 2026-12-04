@@ -265,7 +265,7 @@ func (a *expressionReader) templatePrivateInputs(e hcl.Expression, allowSensitiv
 			}
 			tr, d := hcl.AbsTraversalForExpr(call.Args[0])
 			if !d.HasErrors() && len(tr) >= 2 && tr.RootName() == "var" {
-				if attr, ok := tr[1].(hcl.TraverseAttr); ok && a.rootVars[attr.Name] != opaqueInput {
+				if attr, ok := tr[1].(hcl.TraverseAttr); ok && a.rootVars[attr.Name].protection != opaqueInput {
 					allowed[tr.SourceRange()] = true
 				}
 			}
@@ -277,7 +277,7 @@ func (a *expressionReader) templatePrivateInputs(e hcl.Expression, allowSensitiv
 	}
 	for _, ref := range e.Variables() {
 		if allowSensitive && len(ref) >= 2 && ref.RootName() == "var" {
-			if attr, ok := ref[1].(hcl.TraverseAttr); ok && a.rootVars[attr.Name] != opaqueInput {
+			if attr, ok := ref[1].(hcl.TraverseAttr); ok && a.rootVars[attr.Name].protection != opaqueInput {
 				continue
 			}
 		}

@@ -101,7 +101,7 @@ func (a *expressionReader) publicSources(e hcl.Expression, scope iterationScope,
 			}
 			switch tr.RootName() {
 			case "var":
-				protection := a.rootVars[attr.Name]
+				protection := a.rootVars[attr.Name].protection
 				if protection != publicInput && (policy != releasedPrimitive || protection != sensitiveInput) {
 					return false
 				}
@@ -231,7 +231,7 @@ func (a *expressionReader) publicRelease(call *hclsyntax.FunctionCallExpr, scope
 		}
 		switch tr.RootName() {
 		case "var":
-			return a.rootVars[attr.Name] != opaqueInput
+			return a.rootVars[attr.Name].protection != opaqueInput
 		case "local":
 			if seen[attr.Name] || a.locals[attr.Name] == nil {
 				return false

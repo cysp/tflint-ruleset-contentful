@@ -150,7 +150,7 @@ type expressionReader struct {
 	zipmaps           map[*hclsyntax.FunctionCallExpr]*zipmapProjection
 	runner            tflint.Runner
 	childModule       bool
-	rootVars          map[string]inputProtection
+	rootVars          map[string]rootVariable
 	scope             iterationScope
 	funcs             map[string]function.Function
 	root              string

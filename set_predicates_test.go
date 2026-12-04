@@ -22,6 +22,14 @@ locals {
   converted=setunion(["SITE", 1],toset(var.pick ? ["HELP"] : []))
   marked=setunion(["SITE"], var.pick ? [sensitive("HELP")] : [])
   once=uuid()
+  ok_operand=var.pick ? "false" : "true"
+  ok_alias=local.ok_operand
+  unsafe_operand=var.pick ? "invalid" : "true"
+  private_operand=var.pick ? "false" : (can(tonumber(var.secret)) ? "true" : "invalid")
+  tentative=try(true || (var.pick ? "invalid" : "true"),false)
+  booleans=concat([local.tentative],var.pick?[false]:[])
+  tentative_ids=setunion([local.tentative ? "SITE" : "OTHER"],var.pick?["OTHER"]:[])
+  latent=length([tonumber(var.key)])
   released=nonsensitive(sensitive("SITE"))
   bad=jsonencode({size={min=8,max=2}})
   good=jsonencode({size={min=1,max=2}})
@@ -47,6 +55,18 @@ locals {
 		{"invalid optional lookup", `alltrue([for id in local.ids:{SITE=false}[id]])`, false},
 		{"negative witness cannot hide a bad optional lookup", `!alltrue([for id in local.ids:{SITE=false}[id]])`, false},
 		{"optional filtered before lookup", `!alltrue([for id in local.ids:{SITE=false}[id] if id=="SITE"])`, true},
+		{"caught row conversion", `anytrue([for id in local.ids : try((id!="GONE") || (var.pick ? "invalid" : "true"),false)])`, false},
+		{"all alternatives convert", `anytrue([for id in local.ids : try((id!="GONE") || (var.pick ? "false" : "true"),false)])`, true},
+		{"dual alternatives convert", `!alltrue([for id in local.ids : try((id=="GONE") && (var.pick ? "false" : "true"),true)])`, true},
+		{"unimplemented row function can fail", `anytrue([for id in local.ids:try(length([file("absent-${id}")])==1,false)])`, false},
+		{"shadows var while alias reads module var", `anytrue([for var in local.ids:try((var!="GONE") || local.ok_alias,false)])`, true},
+		{"aliased conversion can fail", `anytrue([for var in local.ids:try((var!="GONE") || local.unsafe_operand,false)])`, false},
+		{"protected computed local operand", `anytrue([for id in local.ids:try((id!="GONE") || local.private_operand,false)])`, false},
+		{"caught dual conversion", `!alltrue([for id in local.ids : try((id=="GONE") && (var.pick ? "invalid" : "true"),true)])`, false},
+		{"caught filter conversion", `anytrue([for id in local.ids:true if try((id!="GONE") || (var.pick ? "invalid" : "true"),false)])`, false},
+		{"unknown filter can fail", `anytrue([for id in local.ids:true if id=="SITE" || tonumber(var.key)>0])`, false},
+		{"known shape can conceal failing input", `alltrue([for id in local.ids:length([tonumber(var.key)])==1])`, false},
+		{"derived local can conceal failing input", `alltrue([for id in local.ids:local.latent==1])`, false},
 		{"unknown row", `anytrue([for id in local.ids: id==var.key])`, false},
 		{"declared protected row", `anytrue([for id in local.ids:id==var.secret])`, false},
 		{"marked result", `anytrue([for id in local.ids:sensitive(id=="SITE")])`, false},
@@ -54,6 +74,10 @@ locals {
 		{"explicitly released match", `anytrue([for id in local.ids:id==local.released])`, true},
 		{"volatile row", `anytrue([for id in local.ids:uuid()!=id])`, false},
 		{"direct partial sequence", `anytrue(concat([true],var.pick ? [false]:[]))`, true},
+		{"fallible required sequence term", `anytrue(local.booleans)`, false},
+		{"fallible mapped sequence term", `anytrue([for value in local.booleans:value])`, false},
+		{"fallible required set term", `anytrue([for id in local.tentative_ids:id=="SITE"])`, false},
+		{"set membership shares the same term proof", `contains(local.tentative_ids,"SITE")`, false},
 		{"direct optional witness", `anytrue(concat([false],var.pick ? [true]:[]))`, false},
 		{"any optional", `anytrue([for id in local.ids:id=="HELP"])`, false},
 		{"all optional", `alltrue([for id in local.ids:id!="HELP"])`, false},
@@ -144,6 +168,23 @@ locals {
 		}
 	})
 
+	t.Run("declared Boolean domain", func(t *testing.T) {
+		src := replaceOnce(t, base, "validations = local.rules", `validations = [anytrue([for id in local.ids: true if id=="SITE" || var.guard]) ? local.bad : local.good]`)
+		writeFile(t, path, src)
+		for _, tc := range []struct{ filename, required, nullable string }{
+			{"guard.tf", "variable \"guard\" {\n type=bool\n nullable=false\n}\n", "variable \"guard\" {type=bool}"},
+			{"guard.tf.json", `{"variable":{"guard":{"type":"bool","nullable":false}}}`, `{"variable":{"guard":{"type":"bool","nullable":true}}}`},
+		} {
+			decl := filepath.Join(root, tc.filename)
+			writeFile(t, decl, tc.required)
+			lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
+			writeFile(t, decl, tc.nullable)
+			lint(t, root)
+			if tc.filename == "guard.tf" {
+				writeFile(t, decl, "")
+			}
+		}
+	})
 	t.Run("nested quantifier uses both iterator scopes", func(t *testing.T) {
 		src := replaceOnce(t, base, "validations = local.rules", `validations = [for lookup in ["SITE"]: anytrue([for local in local.ids:local==lookup]) ? local.bad : local.good]`)
 		writeFile(t, path, src)

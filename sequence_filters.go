@@ -33,6 +33,7 @@ type filterTerm struct {
 const maxFilterTerms = 16 * 1024
 
 type filterInput struct {
+	verifyInputs       bool // finite decisions require successfully evaluated source terms
 	preserveTypes      bool // keep element types for iteration through nested concatenations
 	remaining          int
 	terms              []filterTerm
@@ -189,6 +190,9 @@ func (a *expressionReader) collectFilterInput(e hcl.Expression, p position, inpu
 		return false, false
 	}
 	if raw.IsWhollyKnown() {
+		if input.verifyInputs && !a.stableIterationSource(e, raw.RawEquals) {
+			return false, false
+		}
 		traced := a.read(e, p)
 		if use != nil {
 			traced.use = use
@@ -199,6 +203,14 @@ func (a *expressionReader) collectFilterInput(e hcl.Expression, p position, inpu
 		arms, public := a.conditionalArms(cond)
 		if !public {
 			return false, false
+		}
+		if input.verifyInputs {
+			// Check each pre-conversion arm before relying on its members.
+			for _, branch := range []hcl.Expression{cond.TrueResult, cond.FalseResult} {
+				if !a.stableIterationSource(branch, a.evaluate(branch).RawEquals) {
+					return false, false
+				}
+			}
 		}
 		if arms[0].RawEquals(arms[1]) {
 			traced := fromValue(arms[0], origin{Range: e.Range()}, p)

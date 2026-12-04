@@ -17,7 +17,7 @@ import (
 func (a *expressionReader) projectPartialFor(e *hclsyntax.ForExpr) *forProjection {
 	budget := maxFilterTerms
 	result := &forProjection{}
-	if !a.visitPartialRows(e, false, &budget, func(row iterationScope, v cty.Value, optional bool) bool {
+	if !a.visitPartialRows(e, projectRowValues, &budget, func(row iterationScope, v cty.Value, optional bool) bool {
 		if v.Type() == cty.DynamicPseudoType {
 			return false
 		}
@@ -29,15 +29,22 @@ func (a *expressionReader) projectPartialFor(e *hclsyntax.ForExpr) *forProjectio
 	return result
 }
 
+type rowUse uint8
+
+const (
+	projectRowValues rowUse = iota
+	foldRowValues
+)
+
 // Visit every possible row, including optional rows whose evaluation can fail.
-func (a *expressionReader) visitPartialRows(e *hclsyntax.ForExpr, orderIndependent bool, budget *int, visit func(iterationScope, cty.Value, bool) bool) bool {
+func (a *expressionReader) visitPartialRows(e *hclsyntax.ForExpr, use rowUse, budget *int, visit func(iterationScope, cty.Value, bool) bool) bool {
 	if e.KeyExpr != nil {
 		return false
 	}
 	outer, prior := a.scope, a.err
 	defer func() { a.scope, a.err = outer, prior }()
 	a.err = nil
-	input := a.iterationTerms(e.CollExpr, orderIndependent, budget)
+	input := a.iterationTerms(e.CollExpr, use, budget)
 	if input == nil || a.err != nil {
 		return false
 	}
@@ -48,11 +55,17 @@ func (a *expressionReader) visitPartialRows(e *hclsyntax.ForExpr, orderIndepende
 	maps.Copy(scope, outer)
 	scope[e.ValVar] = binding{val: cty.DynamicVal, publicSource: public, source: e.CollExpr, outer: outer}
 	if e.KeyVar != "" {
-		scope[e.KeyVar] = binding{val: cty.UnknownVal(cty.Number).RefineNotNull(), publicSource: public, source: e.CollExpr, outer: outer}
+		key := cty.UnknownVal(cty.Number).RefineNotNull()
+		if input.setKeys {
+			key = cty.UnknownVal(cty.String)
+		}
+		scope[e.KeyVar] = binding{val: key, publicSource: public, source: e.CollExpr, outer: outer}
 	}
 	a.scope = scope
+
 	context := func(expr hclsyntax.Expression) *hcl.EvalContext {
-		if !a.publicSources(expr, scope, map[string]bool{}, collectionInput) || !a.repeatableInputs(expr) {
+		if use == foldRowValues && !implementedIterationCalls(expr) ||
+			!a.publicSources(expr, scope, map[string]bool{}, collectionInput) || !a.repeatableInputs(expr) {
 			return nil
 		}
 		ctx, _ := a.scopedContext(expr, expr.Range().Filename != decodedTemplateFile)
@@ -67,6 +80,13 @@ func (a *expressionReader) visitPartialRows(e *hclsyntax.ForExpr, orderIndepende
 		filter = context(e.CondExpr)
 		if filter == nil {
 			return false
+		}
+	}
+	var bodyInputs, filterInputs *iterationInputs
+	if use == foldRowValues {
+		bodyInputs = a.iterationInputs(e.ValExpr, scope)
+		if e.CondExpr != nil {
+			filterInputs = a.iterationInputs(e.CondExpr, scope)
 		}
 	}
 	fixed := input.ordered
@@ -95,6 +115,9 @@ func (a *expressionReader) visitPartialRows(e *hclsyntax.ForExpr, orderIndepende
 			if diags.HasErrors() || err != nil || cond.IsMarked() || cond.Range().CouldBeNull() {
 				return false
 			}
+			if use == foldRowValues && !filterInputs.agreesBoolean(e.CondExpr, ctx, cond) {
+				return false
+			}
 			if !cond.IsKnown() {
 				optional = true
 			} else if !cond.True() {
@@ -108,11 +131,25 @@ func (a *expressionReader) visitPartialRows(e *hclsyntax.ForExpr, orderIndepende
 			!v.IsWhollyKnown() && !resolvedIterationIndex(e.ValExpr, ctx) {
 			return false
 		}
+		if use == foldRowValues && !bodyInputs.agrees(e.ValExpr, ctx, v.RawEquals) {
+			return false
+		}
 		if !visit(row, v, optional) {
 			return false
 		}
 	}
 	return a.err == nil
+}
+
+// A host-only call returns a placeholder in a scoped context. A surrounding
+// operation can discard that unknown, even when the real call would fail.
+func implementedIterationCalls(expr hcl.Expression) bool {
+	ok := true
+	visitFunctionCalls(expr, func(call *hclsyntax.FunctionCallExpr) {
+		_, implemented := pureFunctions[call.Name]
+		ok = ok && implemented
+	})
+	return ok
 }
 
 // A known key into a known collection can select a partially known validation.
@@ -151,12 +188,12 @@ type iterationInput struct {
 	setKeys bool // Terraform binds a set's member as both key and value.
 }
 
-func (a *expressionReader) iterationTerms(expr hcl.Expression, orderIndependent bool, budget *int) *iterationInput {
+func (a *expressionReader) iterationTerms(expr hcl.Expression, use rowUse, budget *int) *iterationInput {
 	outer := a.scope
 	defer func() { a.scope = outer }()
 	expr, a.scope = a.localDefinition(expr)
 	if source := a.setSource(expr, budget); source.op != nil {
-		if !source.ordered && !orderIndependent {
+		if !source.ordered && use == projectRowValues {
 			return nil
 		}
 		members := a.publicSetMembers(source, budget)
@@ -164,7 +201,7 @@ func (a *expressionReader) iterationTerms(expr hcl.Expression, orderIndependent 
 			return nil
 		}
 		// Reusing a cached membership proof still visits every candidate row.
-		if orderIndependent {
+		if use == foldRowValues {
 			if len(members) > *budget {
 				return nil
 			}
@@ -190,7 +227,7 @@ func (a *expressionReader) iterationTerms(expr hcl.Expression, orderIndependent 
 		}
 		expr = sorted.Args[0]
 	}
-	input := filterInput{remaining: *budget, allStrings: true, preserveTypes: sorted == nil}
+	input := filterInput{verifyInputs: use == foldRowValues, remaining: *budget, allStrings: true, preserveTypes: sorted == nil}
 	if _, ok := a.collectFilterInput(expr, jsonValue, &input); !ok || input.nonprimitive {
 		return nil
 	}
