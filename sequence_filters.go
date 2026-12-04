@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -36,7 +37,7 @@ type filterInput struct {
 	requiredString bool
 }
 
-// Both filters promote marks on any input element to the entire result.
+// All three operations promote marks on any input element to the entire result.
 // Inspect every possible segment for marks before retaining a mandatory term.
 func (a *expressionReader) readFilteredSequence(call *hclsyntax.FunctionCallExpr, name string, p position) (value, bool) {
 	if !a.publicExpression(call.Args[0], a.scope, map[string]bool{}) {
@@ -47,6 +48,11 @@ func (a *expressionReader) readFilteredSequence(call *hclsyntax.FunctionCallExpr
 	defer func() { a.err = prior }()
 	input := filterInput{remaining: 16 * 1024, allStrings: true}
 	if !a.collectFilterInput(call.Args[0], p, &input) || a.err != nil {
+		// A public list with unknown contents leaves sort's result unknown.
+		// Other operands of an enclosing concat can still be inspected.
+		if name == "sort" && !a.evaluate(call.Args[0]).ContainsMarked() {
+			return value{at: origin{Range: call.Range()}}, true
+		}
 		return value{}, false
 	}
 	result := value{kind: "array", at: origin{Range: call.Range()}}
@@ -60,8 +66,19 @@ func (a *expressionReader) readFilteredSequence(call *hclsyntax.FunctionCallExpr
 		input.distinct(&result, p.element())
 		return result, true
 	}
+	if name == "sort" {
+		// Terraform sorts strings lexicographically and rejects null elements.
+		// Sort the optional terms too so their gaps move with them.
+		if slices.ContainsFunc(input.terms, func(t filterTerm) bool { return t.key.null }) {
+			result.addGap(0)
+			return result, true
+		}
+		slices.SortStableFunc(input.terms, func(a, b filterTerm) int {
+			return strings.Compare(a.key.str, b.key.str)
+		})
+	}
 	for _, term := range input.terms {
-		if term.key.null || term.key.str == "" {
+		if name == "compact" && (term.key.null || term.key.str == "") {
 			continue
 		}
 		if term.source == nil {
@@ -178,7 +195,7 @@ func (a *expressionReader) retainFilterPrefix(in *filterInput, start, middle int
 	in.terms = slices.Delete(in.terms, middle, middle+n)
 }
 
-// Compact converts to list(string). Distinct uses the same conversion only
+// Compact and sort convert to list(string). Distinct uses the same conversion only
 // when all possible non-null members are strings or a required string forces
 // the common primitive type. Preserve the authored term through identity conversions.
 func (a *expressionReader) appendFilterTerms(in *filterInput, e hcl.Expression, raw cty.Value, traced value, optional bool, p position) bool {
