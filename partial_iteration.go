@@ -67,21 +67,21 @@ func (a *expressionReader) visitPartialRows(e *hclsyntax.ForExpr, use rowUse, bu
 	}
 	a.scope = scope
 
-	context := func(expr hclsyntax.Expression) *hcl.EvalContext {
-		if use == foldRowValues && !implementedIterationCalls(expr) ||
+	context := func(expr hclsyntax.Expression, requireImplemented bool) *hcl.EvalContext {
+		if requireImplemented && !implementedIterationCalls(expr) ||
 			!a.publicSources(expr, scope, map[string]bool{}, collectionInput) || !a.repeatableInputs(expr) {
 			return nil
 		}
 		ctx, _ := a.scopedContext(expr, expr.Range().Filename != decodedTemplateFile)
 		return ctx
 	}
-	body := context(e.ValExpr)
+	body := context(e.ValExpr, use == foldRowValues)
 	if body == nil {
 		return false
 	}
 	var filter *hcl.EvalContext
 	if e.CondExpr != nil {
-		filter = context(e.CondExpr)
+		filter = context(e.CondExpr, true)
 		if filter == nil {
 			return false
 		}
@@ -89,9 +89,20 @@ func (a *expressionReader) visitPartialRows(e *hclsyntax.ForExpr, use rowUse, bu
 	var bodyInputs, filterInputs *iterationInputs
 	if use == foldRowValues {
 		bodyInputs = a.iterationInputs(e.ValExpr, scope)
-		if e.CondExpr != nil {
-			filterInputs = a.iterationInputs(e.CondExpr, scope)
+	}
+	if e.CondExpr != nil {
+		filterInputs = a.iterationInputs(e.CondExpr, scope)
+	}
+	conditionInputs := map[hcl.Expression]*iterationInputs{}
+	stableDecision := func(expr hcl.Expression, ctx *hcl.EvalContext, observed cty.Value) bool {
+		inputs, found := conditionInputs[expr]
+		if !found {
+			if implementedIterationCalls(expr) {
+				inputs = a.iterationInputs(expr, scope)
+			}
+			conditionInputs[expr] = inputs
 		}
+		return inputs.agreesBoolean(expr, ctx, observed)
 	}
 	fixed := input.ordered
 	for i, term := range input.terms {
@@ -119,7 +130,7 @@ func (a *expressionReader) visitPartialRows(e *hclsyntax.ForExpr, use rowUse, bu
 			if diags.HasErrors() || err != nil || cond.IsMarked() || cond.Range().CouldBeNull() {
 				return false
 			}
-			if use == foldRowValues && !filterInputs.agreesBoolean(e.CondExpr, ctx, cond) {
+			if !filterInputs.agreesBoolean(e.CondExpr, ctx, cond) {
 				return false
 			}
 			if !cond.IsKnown() {
@@ -132,7 +143,7 @@ func (a *expressionReader) visitPartialRows(e *hclsyntax.ForExpr, use rowUse, bu
 		ctx.Variables = vars
 		v, diags := e.ValExpr.Value(ctx)
 		if diags.HasErrors() || v.ContainsMarked() ||
-			!v.IsWhollyKnown() && !resolvedIterationIndex(e.ValExpr, ctx) {
+			!v.IsWhollyKnown() && !resolvedIterationResult(e.ValExpr, ctx, v, stableDecision) {
 			return false
 		}
 		if use == foldRowValues && !bodyInputs.agrees(e.ValExpr, ctx, v.RawEquals) {
@@ -156,32 +167,50 @@ func implementedIterationCalls(expr hcl.Expression) bool {
 	return ok
 }
 
-// A known key into a known collection can select a partially known validation.
-// An unresolved key or another unevaluated computation can still fail.
-func resolvedIterationIndex(expr hcl.Expression, ctx *hcl.EvalContext) bool {
-	if traversal, ok := unwrapExpression(expr).(*hclsyntax.RelativeTraversalExpr); ok {
-		if !resolvedIterationIndex(traversal.Source, ctx) {
+// A row may select a partially known value already supplied by its context.
+// Check every step that can still fail, including conversion of a selected arm.
+func resolvedIterationResult(expr hcl.Expression, ctx *hcl.EvalContext, result cty.Value, stableDecision func(hcl.Expression, *hcl.EvalContext, cty.Value) bool) bool {
+	switch e := unwrapExpression(expr).(type) {
+	case *hclsyntax.ConditionalExpr:
+		test, d := e.Condition.Value(ctx)
+		arm := selectedArm(e, test)
+		if d.HasErrors() || arm == nil || !stableDecision(e.Condition, ctx, cty.BoolVal(arm == e.TrueResult)) {
 			return false
 		}
-		v, diags := traversal.Source.Value(ctx)
-		for _, step := range traversal.Traversal {
-			if diags.HasErrors() || !v.IsKnown() || v.IsMarked() || v.IsNull() {
-				return false
-			}
-			v, diags = step.TraversalStep(v)
+		v, d := arm.Value(ctx)
+		if d.HasErrors() || !v.Type().Equals(result.Type()) && convert.GetConversion(v.Type(), result.Type()) == nil {
+			return false
 		}
-		return !diags.HasErrors()
+		return resolvedIterationResult(arm, ctx, v, stableDecision)
+	case *hclsyntax.ScopeTraversalExpr:
+		v, d := e.Traversal[:1].TraverseAbs(ctx)
+		return !d.HasErrors() && resolvedTraversal(v, e.Traversal[1:])
+	case *hclsyntax.RelativeTraversalExpr:
+		v, d := e.Source.Value(ctx)
+		return !d.HasErrors() && resolvedIterationResult(e.Source, ctx, v, stableDecision) && resolvedTraversal(v, e.Traversal)
+	case *hclsyntax.IndexExpr:
+		coll, d := e.Collection.Value(ctx)
+		if d.HasErrors() || !coll.IsKnown() || coll.IsMarked() || coll.IsNull() {
+			return false
+		}
+		key, d := e.Key.Value(ctx)
+		return !d.HasErrors() && key.IsKnown() && !key.IsNull() && !key.IsMarked()
 	}
-	index, ok := unwrapExpression(expr).(*hclsyntax.IndexExpr)
-	if !ok {
-		return false
+	return false
+}
+
+func resolvedTraversal(v cty.Value, steps hcl.Traversal) bool {
+	for _, step := range steps {
+		if !v.IsKnown() || v.IsMarked() || v.IsNull() {
+			return false
+		}
+		child, d := step.TraversalStep(v)
+		if d.HasErrors() {
+			return false
+		}
+		v = child
 	}
-	coll, d := index.Collection.Value(ctx)
-	if d.HasErrors() || !coll.IsKnown() || coll.IsMarked() || coll.IsNull() {
-		return false
-	}
-	key, d := index.Key.Value(ctx)
-	return !d.HasErrors() && key.IsKnown() && !key.IsNull() && !key.IsMarked()
+	return true
 }
 
 // Sort converts its members to strings. An unsorted sequence keeps the type

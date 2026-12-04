@@ -62,6 +62,9 @@ locals {
 		{"iterator shadows local", `concat(local.optional,["SITE"])`, `[for local in local.ids : {SITE=jsonencode({size={min=8,max=2}}),HELP=jsonencode({unique=true})}[local]]`, true},
 		{"ambiguous sorted position", `sort(tolist(setunion(["SITE"],toset(local.optional))))`, `[[for k in local.ids : local.table[k]][0]]`, false},
 		{"converted list does not contain a numeric ID", typedLists, `[for k in local.ids : k==123 ? jsonencode({size={min=8,max=2}}) : local.good]`, false},
+		{"mapped partial string from selected arm", typedLists, `[for k in local.ids : k=="123" ? local.bad : local.good]`, true},
+		{"mapped partial string is optional", typedLists, `[for k in local.ids : k=="42" ? local.bad : local.good]`, false},
+		{"optional row can fail in selected arm", typedLists, `try([for k in local.ids : k=="123" ? local.bad : var.records[var.key].v],[local.good])`, false},
 		{"converted list contains a string ID", typedLists, `[for k in local.ids : k=="123" ? jsonencode({size={min=8,max=2}}) : local.good]`, true},
 		{"mixed tuple retains converted string", mixed, `[for k in local.ids : k=="123" ? jsonencode({size={min=8,max=2}}) : local.good]`, true},
 		{"mixed tuple retains native number", mixed, `[for k in local.ids : k==123 ? jsonencode({size={min=8,max=2}}) : local.good]`, true},
@@ -86,6 +89,30 @@ locals {
 			lint(t, root)
 		})
 	}
+	t.Run("partial row decision remains valid after binding", func(t *testing.T) {
+		const decision = `try((k!="GONE") || local.alias_operand,false)`
+		for _, tc := range []struct {
+			name, operand, expr string
+			reports             bool
+		}{
+			{"row selector with fallible conversion", `var.pick?"invalid":"true"`, "[for k in local.ids : " + decision + " ? local.bad:local.good]", false},
+			{"row filter with fallible conversion", `var.pick?"invalid":"true"`, "[for k in local.ids : local.bad if " + decision + "]", false},
+			{"row selector with convertible strings", `var.pick?"false":"true"`, "[for k in local.ids : " + decision + " ? local.bad:local.good]", true},
+			{"row filter with convertible strings", `var.pick?"false":"true"`, "[for k in local.ids : local.bad if " + decision + "]", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				src := replaceOnce(t, base, "IDS", `sort(tolist(setunion(["SITE"],toset(local.optional))))`)
+				src = replaceOnce(t, src, title, tc.expr) + "\nlocals { operand = " + tc.operand + " }\nlocals { alias_operand = local.operand }\n"
+				writeFile(t, path, src)
+				command(t, root, 0, "terraform", "validate")
+				if tc.reports {
+					lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
+					writeFile(t, path, replaceOnce(t, src, "min=8,max=2", "min=1,max=2"))
+				}
+				lint(t, root)
+			})
+		}
+	})
 	t.Run("nested concat shape through aliases", func(t *testing.T) {
 		const numeric = `concat([123],var.pick?[42]:[])`
 		for _, tc := range []struct {
