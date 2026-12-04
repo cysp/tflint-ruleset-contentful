@@ -481,15 +481,19 @@ func nativeCall(e hcl.Expression, name string) *hclsyntax.FunctionCallExpr {
 	}
 	// A tuple constructor supplies one authored expression per argument.
 	// An opaque expanded collection still needs host evaluation.
-	last := len(call.Args) - 1
-	tuple, ok := unwrapExpression(call.Args[last]).(*hclsyntax.TupleConsExpr)
-	if !ok {
+	tuple := expansionTuple(call)
+	if tuple == nil {
 		return nil
 	}
 	expanded := *call
-	expanded.Args = slices.Concat(call.Args[:last], tuple.Exprs)
+	expanded.Args = slices.Concat(call.Args[:len(call.Args)-1], tuple.Exprs)
 	expanded.ExpandFinal = false
 	return &expanded
+}
+
+func expansionTuple(call *hclsyntax.FunctionCallExpr) *hclsyntax.TupleConsExpr {
+	tuple, _ := unwrapExpression(call.Args[len(call.Args)-1]).(*hclsyntax.TupleConsExpr)
+	return tuple
 }
 
 func jsonEncodeArgument(e hcl.Expression) hcl.Expression {

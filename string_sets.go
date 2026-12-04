@@ -158,13 +158,18 @@ func setOperation(e hcl.Expression) *hclsyntax.FunctionCallExpr {
 	name := strings.TrimPrefix(call.Name, "core::")
 	switch name {
 	case "setunion", "setsubtract", "setintersection":
-		return nativeCall(e, name)
+		// Keep the authored call as the identity of a module-scoped proof.
+		// Normalize its arguments only when the proof actually runs.
+		if !call.ExpandFinal || expansionTuple(call) != nil {
+			return call
+		}
 	}
 	return nil
 }
 
 func (a *expressionReader) setOperationMembers(op *hclsyntax.FunctionCallExpr, p position, budget *int) stringMembers {
 	name := strings.TrimPrefix(op.Name, "core::")
+	op = nativeCall(op, name)
 	if len(op.Args) == 0 || name == "setsubtract" && len(op.Args) != 2 || len(op.Args) > *budget {
 		return nil
 	}
