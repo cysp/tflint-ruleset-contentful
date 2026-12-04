@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.5](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.4...v0.2.5) (2026-12-04)
+
+
+### Bug fixes
+
+* attribute compact validation placements to each consumer ([948e3d2](https://github.com/cysp/tflint-ruleset-contentful/commit/948e3d2639e2dc26529d92c6ce4b5b60df6db421))
+* compare serialized numeric bounds at their authored precision ([187172a](https://github.com/cysp/tflint-ruleset-contentful/commit/187172a412b6b3c922567d3bfafb69e483aec563))
+* preserve exact member names in serialized JSON pointers ([2bfde14](https://github.com/cysp/tflint-ruleset-contentful/commit/2bfde1444fd6593cf7a00f078370011b52d60b08))
+* report scoped validation placement at each field use ([6f93592](https://github.com/cysp/tflint-ruleset-contentful/commit/6f93592ff63a7b550bb4c0fb78c6d9d1eaf71ff9))
+* retain host group results and flattened validation placements ([4dae764](https://github.com/cysp/tflint-ruleset-contentful/commit/4dae76473f0dc3bced4000a9e58ef0bac1e52c71))
+* retain nonempty validation strings through compact ([524d0b8](https://github.com/cysp/tflint-ruleset-contentful/commit/524d0b83d04f2e313d5f5d1ebdae8b189a5b2710))
+* retain required group rows between optional slots ([669047a](https://github.com/cysp/tflint-ruleset-contentful/commit/669047a01ae60b5097c2d9a7b9fd001edf7e08a2))
+* retain required validation rows through splats and grouped comprehensions ([f056ad9](https://github.com/cysp/tflint-ruleset-contentful/commit/f056ad92fdba9217551e2fcf95654e6de0bf5dd4))
+* trace shared fallback results to their proven sources ([65947a6](https://github.com/cysp/tflint-ruleset-contentful/commit/65947a6853f052445c4037f09d60f26ff4db1dda))
+* trace zipmap winners through aliased and expanded operands ([edb55c1](https://github.com/cysp/tflint-ruleset-contentful/commit/edb55c1e17f8fa1689b49568d253da4388e35379))
+
 ## [0.2.4](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.3...v0.2.4) (2026-12-04)
 
 
