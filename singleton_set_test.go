@@ -19,6 +19,8 @@ locals {
   rule = jsonencode({size={min=9,max=2},message=var.note})
   single = toset([local.rule])
   good = jsonencode({size={min=1,max=10}})
+  held = sensitive(["unused"])
+  released_words = nonsensitive(local.held)
   released = nonsensitive(var.secret)
 }
 `
@@ -37,6 +39,7 @@ locals {
 		{"coerced member", `[jsonencode({in=tolist(toset([var.pick ? 2 : "gold"]))})]`, false},
 		{"optional only member", "tolist(toset(var.pick ? [local.rule] : []))", false},
 		{"released local in member", "concat(tolist(toset([jsonencode({size={min=1,max=2},message=join(\"\",[var.note,local.released])})])),[local.rule])", true},
+		{"released container in member", "concat(tolist(toset([jsonencode({size={min=1,max=2},message=join(\"\",concat([var.note],local.released_words))})])),[local.rule])", true},
 		{"protected local in member", "concat(tolist(toset([jsonencode({size={min=1,max=2},message=join(\"\",[var.note,var.secret])})])),[local.rule])", false},
 		{"declassified set", "concat(tolist(nonsensitive(toset(var.pick ? [sensitive(local.good)] : [local.good]))), [local.rule])", true},
 		{"protected choice of mark", "concat(tolist(toset([var.pick ? sensitive(local.good) : local.good])), [local.rule])", false},
