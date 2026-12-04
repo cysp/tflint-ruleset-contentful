@@ -7,21 +7,6 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: "go.mod"
-          cache: true
-
-      - run: go mod tidy -diff
-
-      - run: go build -v .
-
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -31,7 +16,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: "go.mod"
-          cache: true
+          # Retain the instrumented packages built by the race and coverage run.
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/test.yml
+
+      - run: go mod tidy -diff
 
       - run: go test -race -shuffle=on -count=1 -timeout=10m -coverprofile=coverage.txt -covermode=atomic -coverpkg=./... ./... 2>&1 | tee "$RUNNER_TEMP/ordinary-tests.log"
         shell: bash
