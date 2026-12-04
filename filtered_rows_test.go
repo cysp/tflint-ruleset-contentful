@@ -204,6 +204,48 @@ locals {
 		}
 	})
 
+	t.Run("stored validation strings retain protection", func(t *testing.T) {
+		const definitions = `
+locals {
+  public_rule = jsonencode({size={min=11,max=3},message=var.mark})
+  protected_rule = jsonencode({size={min=8,max=2},message=var.secret})
+  rows = [{v=local.public_rule,word="visible",noise=var.secret}, {v=local.protected_rule,word="visitor",noise=var.secret}]
+  grouped = {for r in local.rows : "s" => r.v... if substr(r.word,0,3)=="vis"}
+  lists = [{rules=[local.public_rule,local.protected_rule]}, {rules=[local.protected_rule]}]
+  grouped_lists = {for r in local.lists : "s" => r.rules...}
+  fields = [{id="other",name="Other",type="Symbol",required=true,localized=false,validations=local.lists[0].rules}]
+}
+`
+		for _, tc := range []struct{ expr, endpoint, minimum string }{
+			{"local.grouped.s", "3", "11"},
+			{"[local.grouped.s[0]]", "3", "11"},
+			{"[local.grouped.s[1]]", "", ""},
+			{"local.grouped_lists.s[0]", "3", "11"},
+			{"local.grouped_lists.s[1]", "", ""},
+			{"[local.grouped_lists.s[1][0]]", "", ""},
+			{"[local.protected_rule]", "2", "8"}, // A direct local retains its constructor's public terms.
+		} {
+			t.Run(tc.expr, func(t *testing.T) {
+				src := replaceOnce(t, fixtureSource, title, tc.expr) + definitions
+				writeFile(t, path, src)
+				if tc.endpoint != "" {
+					lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": tc.endpoint})
+					src = replaceOnce(t, src, "min="+tc.minimum+",max="+tc.endpoint, "min=1,max="+tc.endpoint)
+					writeFile(t, path, src)
+				}
+				lint(t, root)
+			})
+		}
+		t.Run("whole field object", func(t *testing.T) {
+			src := replaceOnce(t, fixtureSource, title, "[]") + definitions
+			src = replaceOnce(t, src, "    local.rich_field,", "    [for field in local.fields : field][0],")
+			writeFile(t, path, src)
+			lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "3"})
+			writeFile(t, path, replaceOnce(t, src, "min=11,max=3", "min=1,max=3"))
+			lint(t, root)
+		})
+	})
+
 	t.Run("optional row may fail its splat traversal", func(t *testing.T) {
 		const expr = "try(local.kept[*].v, [local.good])"
 		source := replaceOnce(t, base, title, expr)

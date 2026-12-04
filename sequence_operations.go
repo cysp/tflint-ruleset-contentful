@@ -154,24 +154,29 @@ func supplementValue(host cty.Value, observed, projected value) value {
 	if observed.kind != "array" || observed.set || projected.set || !typ.IsTupleType() && !typ.IsListType() {
 		return observed
 	}
-	// A known host length fixes both ends even with optional members inside.
-	n := len(projected.elements)
-	delta := len(observed.elements) - n
-	if delta < 0 || delta != 0 && projected.firstGap == nil {
-		return observed
-	}
 	for i := range projected.elements {
-		index := i
-		if delta != 0 && !projected.fixedIndex(i) {
-			if i < projected.lastGap {
-				continue
-			}
-			index += delta
+		index, known := projected.observedIndex(i, len(observed.elements))
+		if known {
+			actual := host.Index(cty.NumberIntVal(int64(index)))
+			observed.elements[index] = supplementValue(actual, observed.elements[index], projected.placedElement(i))
 		}
-		actual := host.Index(cty.NumberIntVal(int64(index)))
-		observed.elements[index] = supplementValue(actual, observed.elements[index], projected.placedElement(i))
 	}
 	return observed
+}
+
+// A known host length fixes both ends even with optional members inside.
+func (v value) observedIndex(i, length int) (int, bool) {
+	delta := length - len(v.elements)
+	switch {
+	case delta < 0 || delta != 0 && v.firstGap == nil:
+		return 0, false
+	case delta == 0 || v.fixedIndex(i):
+		return i, true
+	case i >= v.lastGap:
+		return i + delta, true
+	default:
+		return 0, false
+	}
 }
 
 // Flatten only sequence layers. A marked nested collection protects the entire
