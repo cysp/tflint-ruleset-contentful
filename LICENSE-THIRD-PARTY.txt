@@ -20,7 +20,7 @@ github.com/hashicorp/yamux — Copyright (c) 2014 HashiCorp, Inc.
 github.com/terraform-linters/tflint-plugin-sdk
 
 github.com/agext/levenshtein
-github.com/oklog/run
+github.com/oklog/run — Copyright 2017 Peter Bourgon
 google.golang.org/genproto/googleapis/rpc
 google.golang.org/grpc
 =========================================
