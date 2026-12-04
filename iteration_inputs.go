@@ -33,7 +33,10 @@ func (a *expressionReader) iterationInputs(expr hcl.Expression, scope iterationS
 func (a *expressionReader) collectIterationInputs(expr hcl.Expression, scope iterationScope, memo map[hcl.Expression]*sampledLocal) *iterationInputs {
 	inputs := &iterationInputs{}
 	for _, ref := range expr.Variables() {
-		if _, ok := scope[ref.RootName()]; ok {
+		if b, ok := scope[ref.RootName()]; ok {
+			if !a.stableBinding(ref, scope, b) {
+				return nil
+			}
 			inputs.rows = append(inputs.rows, ref)
 			continue
 		}
@@ -90,6 +93,29 @@ func (a *expressionReader) collectIterationInputs(expr hcl.Expression, scope ite
 	return inputs
 }
 
+// A resource instance or enclosing loop can hold a concrete result computed
+// before a conversion fails. Recheck the selected term in its original scope.
+func (a *expressionReader) stableBinding(ref hcl.Traversal, scope iterationScope, b binding) bool {
+	source, owner, steps, ok := a.traversalSource(ref, scope, nil)
+	if source == nil || !ok {
+		// A concrete count index or a finite candidate row has its own proof.
+		return b.stable != nil && b.stable(nil, cty.NilVal)
+	}
+	observed, d := ref.TraverseAbs(&hcl.EvalContext{Variables: map[string]cty.Value{ref.RootName(): b.val}})
+	if d.HasErrors() || !observed.IsWhollyKnown() || observed.ContainsMarked() {
+		return false
+	}
+	outer := a.scope
+	defer func() { a.scope = outer }()
+	term, ownerScope, exact := a.staticSource(source, owner, steps, stableOrigin)
+	if !exact {
+		return b.stable != nil && b.stable(steps, observed)
+	}
+	a.scope = ownerScope
+	return (!a.scope.dependsOn(term) || implementedIterationCalls(term)) &&
+		a.stableIterationSource(term, observed.RawEquals)
+}
+
 func (in *iterationInputs) acceptVariable(name string, nullable bool) bool {
 	if in.boolean != "" && (in.boolean != name || in.nullable != nullable) {
 		return false
@@ -109,27 +135,43 @@ func (a *expressionReader) sampleLocal(expr hcl.Expression, memo map[hcl.Express
 		return nil
 	}
 	memo[expr] = nil
+	result := a.sampleInScope(expr, nil, memo)
+	memo[expr] = result
+	return result
+}
+
+func (a *expressionReader) sampleInScope(expr hcl.Expression, scope iterationScope, memo map[hcl.Expression]*sampledLocal) *sampledLocal {
 	outer := a.scope
-	a.scope = nil
+	a.scope = scope
 	defer func() { a.scope = outer }()
-	inputs := a.collectIterationInputs(expr, nil, memo)
+	inputs := a.collectIterationInputs(expr, scope, memo)
 	if inputs == nil {
 		return nil
 	}
 	result := &sampledLocal{variable: inputs.boolean, nullable: inputs.nullable}
-	if inputs.boolean != "" {
-		if !a.publicSources(expr, nil, map[string]bool{}, collectionInput) || !a.repeatableInputs(expr) {
-			return nil
-		}
-		ctx, _ := a.scopedContext(expr, expr.Range().Filename != decodedTemplateFile)
-		if ctx == nil || !inputs.agrees(expr, ctx, func(v cty.Value) bool {
-			result.values = append(result.values, v)
-			return true
-		}) {
-			return nil
-		}
+	if inputs.boolean == "" && len(inputs.rows) == 0 {
+		return result // Module inputs are already observed by the ordinary host.
 	}
-	memo[expr] = result
+	if !implementedIterationCalls(expr) || !a.publicSources(expr, scope, map[string]bool{}, collectionInput) || !a.repeatableInputs(expr) {
+		return nil
+	}
+	ctx, _ := a.scopedContext(expr, expr.Range().Filename != decodedTemplateFile)
+	record := func(v cty.Value) bool {
+		result.values = append(result.values, v)
+		return true
+	}
+	if ctx == nil || !inputs.agrees(expr, ctx, record) {
+		return nil
+	}
+	if inputs.boolean == "" {
+		// No alternate root bindings were needed, but this source still
+		// depends on the enclosing iterator. Observe its actual evaluation.
+		v, d := expr.Value(ctx)
+		if d.HasErrors() || !v.IsWhollyKnown() || v.ContainsMarked() {
+			return nil
+		}
+		record(v)
+	}
 	return result
 }
 

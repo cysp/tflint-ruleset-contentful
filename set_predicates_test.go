@@ -192,6 +192,83 @@ locals {
 		writeFile(t, path, replaceOnce(t, src, "min=8,max=2", "min=1,max=2"))
 		lint(t, root)
 	})
+	t.Run("enclosing binding", func(t *testing.T) {
+		strict := replaceOnce(t, base, "validations = local.rules", "validations = [local.good]")
+		strict = replaceOnce(t, strict, "  provider        = cms.editor", "  for_each = {article={flag=FLAG}}\n  provider        = cms.editor")
+		const target = `[jsonencode({ regexp = { pattern = "^abc$", flags = "sumi" } })]`
+		for _, tc := range []struct {
+			name, flag, validation string
+			want                   bool
+		}{
+			{"unstable instance value", "local.tentative", `[anytrue([for id in local.ids:id=="SITE" && each.value.flag]) ? local.bad : local.good]`, false},
+			{"unstable instance filter", "local.tentative", `[anytrue([for id in local.ids:true if id=="SITE" && each.value.flag]) ? local.bad : local.good]`, false},
+			{"stable instance alias", `try(true || local.ok_alias,false)`, `[anytrue([for id in local.ids:id=="SITE" && each.value.flag]) ? local.bad : local.good]`, true},
+			{"protected instance", "sensitive(true)", `[anytrue([for id in local.ids:id=="SITE" && each.value.flag]) ? local.bad : local.good]`, false},
+			{"explicit public instance", "nonsensitive(sensitive(true))", `[anytrue([for id in local.ids:id=="SITE" && each.value.flag]) ? local.bad : local.good]`, true},
+			{"literal instance", "true", `[anytrue([for id in local.ids:id=="SITE" && each.value.flag]) ? local.bad : local.good]`, true},
+			{"static key has independent value", "local.tentative", `[anytrue([for id in local.ids:id=="SITE" && each.key=="article"]) ? local.bad : local.good]`, true},
+			{"enclosing tuple row", "true", `[for row in [{flag=local.tentative}]:anytrue([for id in local.ids:id=="SITE" && row.flag]) ? local.bad : local.good]`, false},
+			{"outer values row", "true", `[for row in values({first={flag=local.tentative}}):anytrue([for id in local.ids:id=="SITE" && row.flag]) ? local.bad : local.good]`, false},
+			{"outer values preserves public sibling", "true", `[for row in values({first={flag=true,label=var.key}}):anytrue([for id in local.ids:id=="SITE" && row.flag]) ? local.bad : local.good]`, true},
+			{"first values row varies", "true", `[for i,row in values({z={flag=true},a={flag=local.tentative}}):anytrue([for id in local.ids:id=="SITE" && row.flag]) ? local.bad : local.good if i==0]`, false},
+			{"last values row constant", "true", `[for i,row in values({z={flag=true},a={flag=local.tentative}}):anytrue([for id in local.ids:id=="SITE" && row.flag]) ? local.bad : local.good if i==1]`, true},
+			{"scoped absent file behind map conversion", "true", `[for outer in ["missing.txt"]: [for row in values(tomap({a={flag=try(length([file(outer)])==1,false)}})): anytrue([for id in local.ids:id=="SITE" && row.flag]) ? local.bad : local.good][0]]`, false},
+			{"scoped absent file behind list conversion", "true", `[for outer in ["missing.txt"]: [for row in tolist([{flag=try(length([file(outer)])==1,false)}]): anytrue([for id in local.ids:id=="SITE" && row.flag]) ? local.bad : local.good][0]]`, false},
+			{"module present file behind conversion", "true", `[for outer in ["unused"]: [for row in values(tomap({a={flag=try(length([file("main.tf")])==1,false)}})): anytrue([for id in local.ids:id=="SITE" && row.flag]) ? local.bad : local.good][0]]`, true},
+			{"module absent file behind conversion", "true", `[for outer in ["unused"]: [for row in values(tomap({a={flag=try(length([file("missing.txt")])==1,false)}})): anytrue([for id in local.ids:id=="SITE" && row.flag]) ? local.bad : local.good][0]]`, false},
+			{"scoped working operation behind conversion", "true", `[for outer in ["visible"]: [for row in values(tomap({a={flag=try(length([upper(outer)])==1,false)}})): anytrue([for id in local.ids:id=="SITE" && row.flag]) ? local.bad : local.good][0]]`, true},
+			{"stable enclosing tuple row", "true", `[for row in [{flag=try(true || local.ok_alias,false)}]:anytrue([for id in local.ids:id=="SITE" && row.flag]) ? local.bad : local.good]`, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				src := replaceOnce(t, replaceOnce(t, strict, "FLAG", tc.flag), target, tc.validation)
+				writeFile(t, path, src)
+				if tc.want {
+					lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
+					writeFile(t, path, replaceOnce(t, src, "min=8,max=2", "min=1,max=2"))
+				}
+				lint(t, root)
+			})
+		}
+	})
+	t.Run("count supplies the index", func(t *testing.T) {
+		src := replaceOnce(t, base, "validations = local.rules", "validations = [local.good]")
+		src = replaceOnce(t, src, "  provider        = cms.editor", "  count = local.tentative ? 1 : 0\n  provider        = cms.editor")
+		src = replaceOnce(t, src, `[jsonencode({ regexp = { pattern = "^abc$", flags = "sumi" } })]`, `[anytrue([for id in local.ids:id=="SITE" && count.index==0]) ? local.bad : local.good]`)
+		writeFile(t, path, src)
+		lint(t, root)
+		src = replaceOnce(t, src, "count = local.tentative ? 1 : 0", "count = 1")
+		writeFile(t, path, src)
+		lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
+		writeFile(t, path, replaceOnce(t, src, "min=8,max=2", "min=1,max=2"))
+		lint(t, root)
+	})
+	t.Run("retained instance membership", func(t *testing.T) {
+		src := replaceOnce(t, base, "validations = local.rules", "validations = [local.good]")
+		src = replaceOnce(t, src, "  provider        = cms.editor", "  META\n  provider        = cms.editor")
+		src = replaceOnce(t, src, `[jsonencode({ regexp = { pattern = "^abc$", flags = "sumi" } })]`, `[contains(setunion([VALUE],var.pick?["HELP"]:[]),WANT) ? local.bad : local.good]`)
+		for _, tc := range []struct {
+			meta, value, want string
+			report            bool
+		}{
+			{`count=local.tentative?1:2`, "tostring(count.index)", `"0"`, true},
+			{`for_each=local.tentative?{article={flag="yes",noise=var.key},other={flag="a",noise=""}}:{article={flag="yes",noise=var.key},other={flag="b",noise=""}}`, "each.value.flag", `"yes"`, true},
+			{`for_each=local.tentative?{article={flag="yes",noise=var.key},other={flag="a",noise=""}}:{article={flag="no",noise=var.key},other={flag="b",noise=""}}`, "each.value.flag", `"yes"`, false},
+			{`for_each=local.tentative?{article={flag="yes",noise=tonumber(var.key)},other={flag="a",noise=0}}:{article={flag="yes",noise=tonumber(var.key)},other={flag="b",noise=0}}`, "each.value.flag", `"yes"`, false},
+			{`count=local.tentative?1:0`, "tostring(count.index)", `"0"`, false},
+			{`for_each=local.tentative?{article={flag="yes"},other={flag="a"}}:{article={flag="yes"},other={flag="b"}}`, "each.key", `"article"`, true},
+			{`for_each=local.tentative?{article={flag="yes"},other={flag="a"}}:{article={flag="yes"},other={flag="b"}}`, "each.value.flag", `"yes"`, true},
+			{`for_each=local.tentative?{article={flag="yes"},other={flag="a"}}:{other={flag="b"}}`, "each.key", `"article"`, false},
+			{`for_each=local.tentative?{article={flag="yes"},other={flag="a"}}:{article={flag="no"},other={flag="b"}}`, "each.value.flag", `"yes"`, false},
+		} {
+			input := replaceOnce(t, replaceOnce(t, replaceOnce(t, src, "META", tc.meta), "VALUE", tc.value), "WANT", tc.want)
+			writeFile(t, path, input)
+			if tc.report {
+				lintSpans(t, root, "main.tf", input, map[string]string{"size.max must be at least min": "2"})
+				writeFile(t, path, replaceOnce(t, input, "min=8,max=2", "min=1,max=2"))
+			}
+			lint(t, root)
+		}
+	})
 	t.Run("ephemeral row", func(t *testing.T) {
 		src := replaceOnce(t, base, "validations = local.rules", `validations = [anytrue([for id in local.ids:id==nonsensitive(var.temp)]) ? local.bad : local.good]`) + `
 variable "temp" {

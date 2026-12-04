@@ -2,6 +2,7 @@ package main
 
 import (
 	"iter"
+	"maps"
 	"math/big"
 	"path/filepath"
 	"slices"
@@ -25,7 +26,8 @@ type binding struct {
 	outer        iterationScope
 	resourceEach bool
 	publicSource func(cty.Value, hcl.Traversal) bool
-	witness      *value // definite member without a known collection index
+	stable       func([]sourceStep, cty.Value) bool // compare a selection across possible source values
+	witness      *value                             // definite member without a known collection index
 	source       hcl.Expression
 	step         sourceStep
 }
@@ -78,11 +80,28 @@ func (a *expressionReader) instances(attrs hclext.Attributes, fields, space *hcl
 		dependent := scoped.dependsOn(fields.Expr) || space != nil && scoped.dependsOn(space.Expr)
 		visit := func(scope iterationScope, i int) bool { return yield(resourceInstance{scope, i}) && dependent }
 		if meta := attrs["count"]; meta != nil {
-			if n, ok := instanceCount(a.moduleValue(meta.Expr)); ok {
+			raw := a.moduleValue(meta.Expr)
+			if n, ok := instanceCount(raw); ok {
+				minimum := sync.OnceValue(func() int {
+					sample := a.sampleLocal(meta.Expr, map[hcl.Expression]*sampledLocal{})
+					if sample == nil {
+						return 0
+					}
+					guaranteed := n
+					for _, v := range sample.values {
+						size, ok := instanceCount(v)
+						if !ok {
+							return 0
+						}
+						guaranteed = min(guaranteed, size)
+					}
+					return guaranteed
+				})
 				public := a.publicRepetition(meta.Expr)
 				for i := range n {
 					index := cty.NumberIntVal(int64(i))
-					if !visit(iterationScope{"count": {val: cty.ObjectVal(map[string]cty.Value{"index": index}), publicSource: public}}, i) {
+					stable := func([]sourceStep, cty.Value) bool { return i < minimum() }
+					if !visit(iterationScope{"count": {val: cty.ObjectVal(map[string]cty.Value{"index": index}), publicSource: public, stable: stable}}, i) {
 						break
 					}
 				}
@@ -91,13 +110,14 @@ func (a *expressionReader) instances(attrs hclext.Attributes, fields, space *hcl
 		} else if meta := attrs["for_each"]; meta != nil {
 			v := a.moduleValue(meta.Expr)
 			if knownInstanceKeys(v) {
+				stable := a.bindingSelections(meta.Expr, nil)
 				public := a.publicRepetition(meta.Expr)
 				i := 0
 				for it := v.ElementIterator(); it.Next(); {
 					k, elem := it.Element()
 					each := binding{
 						val:    cty.ObjectVal(map[string]cty.Value{"key": k, "value": elem}),
-						source: meta.Expr, step: sourceStep{index: k, selectKey: v.Type().IsSetType()}, resourceEach: true, publicSource: public,
+						source: meta.Expr, step: sourceStep{index: k, selectKey: v.Type().IsSetType()}, resourceEach: true, publicSource: public, stable: stable,
 					}
 					if !visit(iterationScope{"each": each}, i) {
 						break
@@ -165,6 +185,7 @@ type sourceSelection uint8
 const (
 	selectedMember sourceSelection = iota
 	exactOrigin
+	stableOrigin
 	releasedOrigin
 )
 
@@ -208,7 +229,11 @@ func (a *expressionReader) staticSource(source hcl.Expression, scope iterationSc
 			if !ok {
 				return source, scope, false
 			}
-			member, ok := a.staticMembers(n)[name]
+			object := a.staticMembers(n)
+			if kind == stableOrigin && !object.fixedKeys {
+				return source, scope, false
+			}
+			member, ok := object.members[name]
 			if !ok {
 				return source, scope, false
 			}
@@ -217,6 +242,32 @@ func (a *expressionReader) staticSource(source hcl.Expression, scope iterationSc
 			} else {
 				source = member.ValueExpr
 			}
+		case *hclsyntax.FunctionCallExpr:
+			// values returns a static object's members in lexical key order.
+			call := nativeCall(n, "values")
+			if call == nil || len(call.Args) != 1 {
+				return source, scope, false
+			}
+			def, module, resolved := a.staticSource(call.Args[0], scope, nil, stableOrigin)
+			if !resolved {
+				return source, scope, false
+			}
+			obj, ok := def.(*hclsyntax.ObjectConsExpr)
+			if !ok {
+				return source, scope, false
+			}
+			index := a.staticMembers(obj)
+			i, ok := sequenceIndex(step.index, len(index.members))
+			if !index.fixedKeys || !ok {
+				return source, scope, false
+			}
+			if step.selectKey {
+				return &hclsyntax.LiteralValueExpr{Val: step.index, SrcRange: n.Range()}, scope, found && len(steps) == 0
+			}
+			if index.keys == nil {
+				index.keys = slices.Sorted(maps.Keys(index.members))
+			}
+			source, scope = index.members[index.keys[i]].ValueExpr, module
 		case *hclsyntax.TupleConsExpr:
 			i, ok := sequenceIndex(step.index, len(n.Exprs))
 			if !ok {
@@ -233,27 +284,37 @@ func (a *expressionReader) staticSource(source hcl.Expression, scope iterationSc
 	return source, scope, found && source != nil
 }
 
-// Static keys are evaluated in an empty context. Their index can be shared
-// across iterations; the member expressions are still read in each row's scope.
-func (a *expressionReader) staticMembers(e *hclsyntax.ObjectConsExpr) map[string]hclsyntax.ObjectConsItem {
+type staticObject struct {
+	members   map[string]hclsyntax.ObjectConsItem
+	keys      []string // in values() order, populated on demand
+	fixedKeys bool
+}
+
+// Index the object once. A closed key without function calls cannot change
+// between the empty context and an instance or replay context.
+func (a *expressionReader) staticMembers(e *hclsyntax.ObjectConsExpr) *staticObject {
 	if members, ok := a.staticMemberIndex[e]; ok {
 		return members
 	}
-	members := make(map[string]hclsyntax.ObjectConsItem, len(e.Items))
+	object := &staticObject{members: make(map[string]hclsyntax.ObjectConsItem, len(e.Items)), fixedKeys: true}
 	for _, item := range e.Items {
 		v, d := item.KeyExpr.Value(&hcl.EvalContext{})
 		name, known := objectKey(v)
 		if d.HasErrors() || !known || !a.publicExpression(item.KeyExpr, nil, map[string]bool{}) {
-			members = nil
+			object.members = nil
+			object.fixedKeys = false
 			break
 		}
-		members[name] = item
+		if object.fixedKeys {
+			object.fixedKeys = closedWithoutCalls(item.KeyExpr)
+		}
+		object.members[name] = item
 	}
 	if a.staticMemberIndex == nil {
-		a.staticMemberIndex = make(map[*hclsyntax.ObjectConsExpr]map[string]hclsyntax.ObjectConsItem)
+		a.staticMemberIndex = make(map[*hclsyntax.ObjectConsExpr]*staticObject)
 	}
-	a.staticMemberIndex[e] = members
-	return members
+	a.staticMemberIndex[e] = object
+	return object
 }
 
 func instanceCount(v cty.Value) (int, bool) {
