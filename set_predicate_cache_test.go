@@ -28,7 +28,7 @@ func TestExpandedSetPredicateCache(t *testing.T) {
 				t.Fatalf("predicate %d: got %#v, want %#v", i, got, tc.want)
 			}
 		}
-		if entries := len(reader.predicateSets); entries != i+1 {
+		if entries := len(reader.moduleSetMembers); entries != i+1 {
 			t.Fatalf("got %d cached sets for %d authored calls", entries, i+1)
 		}
 	}
