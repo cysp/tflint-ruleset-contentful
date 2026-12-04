@@ -727,13 +727,14 @@ func (a *expressionReader) projectFor(e *hclsyntax.ForExpr) (result *forProjecti
 	if e.KeyExpr != nil {
 		result.groups = map[string]*forRows{}
 	}
+	stable := a.bindingSelections(e.CollExpr, outer)
 	for it := coll.ElementIterator(); it.Next(); {
 		k, v := it.Element()
 		scope := make(iterationScope, len(outer)+2)
 		maps.Copy(scope, outer)
-		scope[e.ValVar] = binding{val: v, source: e.CollExpr, step: sourceStep{index: k, selectKey: coll.Type().IsSetType()}, outer: outer}
+		scope[e.ValVar] = binding{val: v, source: e.CollExpr, stable: stable, step: sourceStep{index: k, selectKey: coll.Type().IsSetType()}, outer: outer}
 		if e.KeyVar != "" {
-			scope[e.KeyVar] = binding{val: k, source: e.CollExpr, step: sourceStep{index: k, selectKey: true}, outer: outer}
+			scope[e.KeyVar] = binding{val: k, source: e.CollExpr, stable: stable, step: sourceStep{index: k, selectKey: true}, outer: outer}
 		}
 		a.scope = scope
 		optional := false

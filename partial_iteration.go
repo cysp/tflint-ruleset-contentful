@@ -53,13 +53,17 @@ func (a *expressionReader) visitPartialRows(e *hclsyntax.ForExpr, use rowUse, bu
 	public := func(cty.Value, hcl.Traversal) bool { return true }
 	scope := make(iterationScope, len(outer)+2)
 	maps.Copy(scope, outer)
-	scope[e.ValVar] = binding{val: cty.DynamicVal, publicSource: public, source: e.CollExpr, outer: outer}
+	// iterationTerms verifies the finite input sources. Nested expressions
+	// can keep using each concrete candidate, including after this visit.
+	member := binding{val: cty.DynamicVal, publicSource: public, stable: func([]sourceStep, cty.Value) bool { return true }, source: e.CollExpr, outer: outer}
+	scope[e.ValVar] = member
 	if e.KeyVar != "" {
 		key := cty.UnknownVal(cty.Number).RefineNotNull()
 		if input.setKeys {
 			key = cty.UnknownVal(cty.String)
 		}
-		scope[e.KeyVar] = binding{val: key, publicSource: public, source: e.CollExpr, outer: outer}
+		member.val = key
+		scope[e.KeyVar] = member
 	}
 	a.scope = scope
 
@@ -227,7 +231,7 @@ func (a *expressionReader) iterationTerms(expr hcl.Expression, use rowUse, budge
 		}
 		expr = sorted.Args[0]
 	}
-	input := filterInput{verifyInputs: use == foldRowValues, remaining: *budget, allStrings: true, preserveTypes: sorted == nil}
+	input := filterInput{verifyInputs: true, remaining: *budget, allStrings: true, preserveTypes: sorted == nil}
 	if _, ok := a.collectFilterInput(expr, jsonValue, &input); !ok || input.nonprimitive {
 		return nil
 	}
