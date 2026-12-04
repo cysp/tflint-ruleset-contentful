@@ -9,8 +9,7 @@ import (
 // mark. An already marked operand may be deliberately declassified and needs
 // the host's result. The outer release leaves marks on stored members intact.
 func (a *expressionReader) readSensitivityRoundTrip(arg hcl.Expression, p position, keys []sourceStep, bound boundValue) (value, bool) {
-	cache := staticConstructors{}
-	source, scope, exact := a.staticSource(arg, a.scope, nil, cache, releasedOrigin)
+	source, scope, exact := a.staticSource(arg, a.scope, nil, releasedOrigin)
 	if !exact {
 		return value{}, false
 	}
@@ -32,18 +31,18 @@ func (a *expressionReader) readSensitivityRoundTrip(arg hcl.Expression, p positi
 		actual = child
 	}
 	if len(keys) > 0 {
-		source, scope, exact = a.staticSource(source, scope, keys, cache, exactOrigin)
+		source, scope, exact = a.staticSource(source, scope, keys, exactOrigin)
 		if !exact {
 			return value{}, false
 		}
 	}
-	return a.readReleasedMember(source, scope, actual, p, bound, cache), true
+	return a.readReleasedMember(source, scope, actual, p, bound), true
 }
 
 // A public operand retains its authored projection. In a mixed container,
 // each statically selected member has its own protection. An unknown public
 // host value alone cannot rule out a mark from an optional contributor.
-func (a *expressionReader) readReleasedMember(e hcl.Expression, scope iterationScope, actual cty.Value, p position, bound boundValue, cache staticConstructors) value {
+func (a *expressionReader) readReleasedMember(e hcl.Expression, scope iterationScope, actual cty.Value, p position, bound boundValue) value {
 	outer := a.scope
 	a.scope = scope
 	defer func() { a.scope = outer }()
@@ -55,12 +54,12 @@ func (a *expressionReader) readReleasedMember(e hcl.Expression, scope iterationS
 		return result
 	}
 	readChild := func(key cty.Value, pos position, observed value) value {
-		source, next, exact := a.staticSource(e, scope, []sourceStep{{index: key}}, cache, exactOrigin)
+		source, next, exact := a.staticSource(e, scope, []sourceStep{{index: key}}, exactOrigin)
 		if !exact {
 			return observed
 		}
 		child, _ := hcl.Index(actual, key, nil)
-		v := a.readReleasedMember(source, next, child, pos, bound.child(key), cache)
+		v := a.readReleasedMember(source, next, child, pos, bound.child(key))
 		v.keyAt = observed.keyAt
 		return v
 	}

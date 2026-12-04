@@ -114,7 +114,6 @@ func (a *expressionReader) instances(attrs hclext.Attributes, fields, space *hcl
 func (a *expressionReader) publicRepetition(expr hcl.Expression) func(cty.Value, hcl.Traversal) bool {
 	locals := map[string]bool{}
 	whole := sync.OnceValue(func() bool { return a.publicExpression(expr, nil, locals) })
-	constructors := staticConstructors{}
 	return func(instance cty.Value, ref hcl.Traversal) bool {
 		if whole() {
 			return true
@@ -123,7 +122,7 @@ func (a *expressionReader) publicRepetition(expr hcl.Expression) func(cty.Value,
 			return false
 		}
 		b := binding{source: expr, resourceEach: true, step: sourceStep{index: instance}}
-		source, scope := a.referenceSource(ref, iterationScope{"each": b}, constructors)
+		source, scope := a.referenceSource(ref, iterationScope{"each": b})
 		return source != nil && source != expr && a.publicExpression(source, scope, locals)
 	}
 }
@@ -148,12 +147,12 @@ func (a *expressionReader) traversalSource(ref hcl.Traversal, scope iterationSco
 // Follow the same statically selected source for protection and repeatability.
 // At a dynamic or opaque selection, inspect every possible member of the
 // remaining expression. A local declaration always has module scope.
-func (a *expressionReader) referenceSource(ref hcl.Traversal, scope iterationScope, cache staticConstructors) (hcl.Expression, iterationScope) {
+func (a *expressionReader) referenceSource(ref hcl.Traversal, scope iterationScope) (hcl.Expression, iterationScope) {
 	source, scope, steps, ok := a.traversalSource(ref, scope, nil)
 	if !ok {
 		return source, scope
 	}
-	source, scope, _ = a.staticSource(source, scope, steps, cache, selectedMember)
+	source, scope, _ = a.staticSource(source, scope, steps, selectedMember)
 	return source, scope
 }
 
@@ -167,7 +166,7 @@ const (
 
 // A conservative source proof may examine an entire unresolved expression.
 // Tracing a released value also requires that every selection was exact.
-func (a *expressionReader) staticSource(source hcl.Expression, scope iterationScope, steps []sourceStep, cache staticConstructors, kind sourceSelection) (hcl.Expression, iterationScope, bool) {
+func (a *expressionReader) staticSource(source hcl.Expression, scope iterationScope, steps []sourceStep, kind sourceSelection) (hcl.Expression, iterationScope, bool) {
 	seen := map[hcl.Expression]bool{}
 	found := kind != releasedOrigin
 	for source != nil && (kind != selectedMember || len(steps) > 0) {
@@ -205,7 +204,7 @@ func (a *expressionReader) staticSource(source hcl.Expression, scope iterationSc
 			if !ok {
 				return source, scope, false
 			}
-			member, ok := a.staticMembers(n, cache)[name]
+			member, ok := a.staticMembers(n)[name]
 			if !ok {
 				return source, scope, false
 			}
@@ -230,11 +229,10 @@ func (a *expressionReader) staticSource(source hcl.Expression, scope iterationSc
 	return source, scope, found && source != nil
 }
 
-// Literal keys establish each value's provenance independently of its siblings.
-type staticConstructors map[*hclsyntax.ObjectConsExpr]map[string]hclsyntax.ObjectConsItem
-
-func (a *expressionReader) staticMembers(e *hclsyntax.ObjectConsExpr, cache staticConstructors) map[string]hclsyntax.ObjectConsItem {
-	if members, ok := cache[e]; ok {
+// Static keys are evaluated in an empty context. Their index can be shared
+// across iterations; the member expressions are still read in each row's scope.
+func (a *expressionReader) staticMembers(e *hclsyntax.ObjectConsExpr) map[string]hclsyntax.ObjectConsItem {
+	if members, ok := a.staticMemberIndex[e]; ok {
 		return members
 	}
 	members := make(map[string]hclsyntax.ObjectConsItem, len(e.Items))
@@ -247,7 +245,10 @@ func (a *expressionReader) staticMembers(e *hclsyntax.ObjectConsExpr, cache stat
 		}
 		members[name] = item
 	}
-	cache[e] = members
+	if a.staticMemberIndex == nil {
+		a.staticMemberIndex = make(map[*hclsyntax.ObjectConsExpr]map[string]hclsyntax.ObjectConsItem)
+	}
+	a.staticMemberIndex[e] = members
 	return members
 }
 

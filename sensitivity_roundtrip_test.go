@@ -102,6 +102,47 @@ locals {
 			}
 		}
 	})
+	for _, tc := range []struct{ name, expression string }{
+		{"aliased object rows", "[for k,v in local.alias : nonsensitive(v)[0]]"},
+		{"same object in different iterator scopes", "[for local in [local.bad,local.bad,local.other,sensitive(local.hidden)] : [for k,v in {row=sensitive([local])} : nonsensitive(v)[0]][0]]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := replaceOnce(t, base, old, tc.expression) + `
+locals {
+  entries = {first=sensitive([local.bad]),again=sensitive([local.bad]),second=sensitive([local.other]),private=sensitive([sensitive(local.hidden)])}
+  alias   = local.entries
+  other   = jsonencode({size={min=9,max=3},message=var.note}) # second
+  hidden  = jsonencode({size={min=13,max=4},message=var.note})
+}
+`
+			writeFile(t, path, src)
+			first, second := useSiteFinding{issue, "7"}, useSiteFinding{issue, "3"}
+			checkUseSiteFindings(t, root, "main.tf", src, map[string]useSiteFinding{"first": first, "second": second})
+			src = replaceOnce(t, src, "min=11,max=7", "min=1,max=7")
+			writeFile(t, path, src)
+			checkUseSiteFindings(t, root, "main.tf", src, map[string]useSiteFinding{"second": second})
+			writeFile(t, path, replaceOnce(t, src, "min=9,max=3", "min=1,max=3"))
+			lint(t, root)
+		})
+	}
+	t.Run("override replaces the indexed constructor", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		src := replaceOnce(t, base, old, "[nonsensitive(local.alias.selected)]") + `
+locals {
+  alias = local.entries
+  entries = {selected=local.held}
+  other = jsonencode({size={min=9,max=3},message=var.note}) # second
+}
+`
+		writeFile(t, path, src)
+		checkUseSiteFindings(t, root, "main.tf", src, map[string]useSiteFinding{"first": {issue, "7"}})
+		override := filepath.Join(root, "override.tf")
+		writeFile(t, override, "locals { entries = {selected=sensitive(local.other)} }")
+		checkUseSiteFindings(t, root, "main.tf", src, map[string]useSiteFinding{"second": {issue, "3"}})
+		writeFile(t, path, replaceOnce(t, src, "min=9,max=3", "min=1,max=3"))
+		lint(t, root)
+	})
 	t.Run("independent repairs and repeated use", func(t *testing.T) {
 		src := replaceOnce(t, base, old, "[local.released,local.released,nonsensitive(sensitive(local.other))]") +
 			"\nlocals { other = jsonencode({size={min=9,max=3},message=var.note}) } # second\n"

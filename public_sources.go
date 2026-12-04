@@ -74,7 +74,6 @@ func (a *expressionReader) publicSources(e hcl.Expression, scope iterationScope,
 	if !public {
 		return false
 	}
-	constructors := staticConstructors{}
 	for _, tr := range e.Variables() {
 		if releasedRefs[tr.SourceRange()] {
 			continue
@@ -114,7 +113,7 @@ func (a *expressionReader) publicSources(e hcl.Expression, scope iterationScope,
 			}
 		}
 		if policy == collectionInput {
-			source, sourceScope = a.referenceSource(tr, scope, constructors)
+			source, sourceScope = a.referenceSource(tr, scope)
 		}
 		if source == nil {
 			return false
@@ -170,7 +169,6 @@ func hostFunctionClass(name string) hostFunctionEffects {
 // A public result remains public even when it cannot establish equality.
 func (a *expressionReader) repeatableInputs(e hcl.Expression) bool {
 	seen := map[hcl.Expression]bool{}
-	constructors := staticConstructors{}
 	var stable func(hcl.Expression, iterationScope) bool
 	stable = func(expr hcl.Expression, scope iterationScope) bool {
 		if scope == nil {
@@ -187,7 +185,7 @@ func (a *expressionReader) repeatableInputs(e hcl.Expression) bool {
 			return false
 		}
 		for _, ref := range expr.Variables() {
-			source, sourceScope := a.referenceSource(ref, scope, constructors)
+			source, sourceScope := a.referenceSource(ref, scope)
 			if source != nil && !stable(source, sourceScope) {
 				return false
 			}
