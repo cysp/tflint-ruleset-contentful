@@ -17,7 +17,6 @@ import (
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 	"github.com/zclconf/go-cty/cty/function"
-	ctyjson "github.com/zclconf/go-cty/cty/json"
 )
 
 // A path disambiguates descendants of a serialized or computed value whose
@@ -78,7 +77,8 @@ type value struct {
 	at, keyAt   origin
 	use         *origin // local reference placing this value in its surrounding context
 	str         string
-	number      *big.Float
+	number      *big.Float // evaluated Terraform number
+	literal     *decimal   // authored JSON number
 	members     map[string]value
 	elements    []value
 	unknownKeys bool
@@ -589,9 +589,7 @@ func fromValue(v cty.Value, at origin, p position) value {
 		if v.IsNull() || v.Type() != cty.String {
 			return n
 		}
-		var decoded ctyjson.SimpleJSONValue
-		// Reject duplicate names before cty infers member types. Keep the
-		// Unicode replacement behavior of the original JSON decoder.
+		decoded := value{at: at}
 		if err := json.Unmarshal([]byte(v.AsString()), &decoded, jsontext.AllowInvalidUTF8(true)); err != nil {
 			if syntax, ok := errors.AsType[*jsontext.SyntacticError](err); ok && syntax.Err == jsontext.ErrDuplicateName {
 				n.kind = "duplicate JSON member"
@@ -601,7 +599,7 @@ func fromValue(v cty.Value, at origin, p position) value {
 			n.kind = "malformed JSON"
 			return n
 		}
-		return fromValue(decoded.Value, at, jsonValue)
+		return decoded
 	}
 	if v.IsNull() {
 		n.kind = "null"

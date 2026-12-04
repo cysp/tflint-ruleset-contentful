@@ -37,14 +37,14 @@ func (a *diagnostics) bounds(v value, k string, required bool) bool {
 			dates[i] = a.date(bound, k+"."+name)
 			continue
 		}
-		if a.expect(bound, "number", k+"."+name) && wholeCount && (bound.number.Sign() < 0 || !bound.number.IsInt()) {
+		if a.expect(bound, "number", k+"."+name) && wholeCount && !bound.nonnegativeInteger() {
 			a.report(bound.at, "%s.%s must be a nonnegative integer", k, name)
 		}
 	}
 	if len(*a) != beforeEndpoints {
 		return usable
 	}
-	reversed := min.number != nil && max.number != nil && min.number.Cmp(max.number) > 0
+	reversed := min.kind == "number" && max.kind == "number" && min.compareNumber(max) > 0
 	if k == "dateRange" && min.kind == "string" && max.kind == "string" {
 		start, end := dates[0], dates[1]
 		switch {
