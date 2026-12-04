@@ -154,7 +154,7 @@ func (a *expressionReader) iterationTerms(expr hcl.Expression) ([]filterTerm, bo
 		expr = sorted.Args[0]
 	}
 	input := filterInput{remaining: maxFilterTerms, allStrings: true, preserveTypes: sorted == nil}
-	if !a.collectFilterInput(expr, jsonValue, &input) || input.nonprimitive {
+	if _, ok := a.collectFilterInput(expr, jsonValue, &input); !ok || input.nonprimitive {
 		return nil, false
 	}
 	terms := input.terms
@@ -174,17 +174,10 @@ func sortIterationTerms(terms []filterTerm) {
 	slices.SortStableFunc(terms, func(a, b filterTerm) int { return cmp.Compare(a.key.str, b.key.str) })
 }
 
-// A tuple operand prevents concat from converting other operands. When every
-// operand may become a list, an unresolved return type cannot establish the
-// types reaching the iterator. For a typed list, apply Terraform's conversion
-// at this call, before an outer concat can introduce a different member type.
-func (a *expressionReader) convertIterationConcat(call *hclsyntax.FunctionCallExpr, target cty.Type, terms []filterTerm, remaining *int) bool {
-	switch {
-	case target.IsTupleType():
-		return true
-	case target == cty.DynamicPseudoType:
-		return slices.ContainsFunc(call.Args, func(arg hclsyntax.Expression) bool { return a.evaluate(arg).Type().IsTupleType() })
-	case !target.IsListType() || !target.ElementType().IsPrimitiveType() || len(terms) > *remaining:
+// Apply a list conversion at its concat call, before an outer tuple can
+// introduce members of another type. An unresolved target has no such proof.
+func convertIterationList(target cty.Type, terms []filterTerm, remaining *int) bool {
+	if !target.IsListType() || !target.ElementType().IsPrimitiveType() || len(terms) > *remaining {
 		return false
 	}
 	*remaining -= len(terms)

@@ -86,6 +86,33 @@ locals {
 			lint(t, root)
 		})
 	}
+	t.Run("nested concat shape through aliases", func(t *testing.T) {
+		const numeric = `concat([123],var.pick?[42]:[])`
+		for _, tc := range []struct {
+			name, inner, outer, expr string
+			reports                  bool
+		}{
+			{"nested tuple", `concat(["SITE"],local.optional)`, `concat(local.alias,local.optional)`, `[for k in local.ids : local.table[k]]`, true},
+			{"optional first position", `concat(["SITE"],local.optional)`, `concat(local.optional,local.alias)`, `[[for k in local.ids : local.table[k]][0]]`, false},
+			{"protected optional input", `concat(["SITE"],var.pick?[sensitive("HELP")]:[])`, `concat(local.alias,local.optional)`, `[for k in local.ids : local.table[k]]`, false},
+			{"tuple retains numeric ID", numeric, `concat(local.alias,tolist(["123"]))`, `[[for k in local.ids : k==123 ? local.bad : local.good][0]]`, true},
+			{"tuple first ID stays numeric", numeric, `concat(local.alias,tolist(["123"]))`, `[[for k in local.ids : k=="123" ? local.bad : local.good][0]]`, false},
+			{"nested list converts outer operand", typedLists, `concat(local.alias,tolist([456]))`, `[for k in local.ids : k==456 ? local.bad : local.good]`, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				src := replaceOnce(t, base, "IDS", tc.outer)
+				expr := strings.ReplaceAll(tc.expr, "local.bad", `jsonencode({size={min=8,max=2}})`)
+				src = replaceOnce(t, src, title, expr) + "\nlocals {\n inner=" + tc.inner + "\n alias=local.inner\n}\n"
+				writeFile(t, path, src)
+				command(t, root, 0, "terraform", "validate")
+				if tc.reports {
+					lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
+					writeFile(t, path, strings.ReplaceAll(src, "min=8,max=2", "min=1,max=2"))
+				}
+				lint(t, root)
+			})
+		}
+	})
 	t.Run("independent definitions and repeated IDs", func(t *testing.T) {
 		src := replaceOnce(t, base, "IDS", `concat(local.optional,["SITE","ALT","SITE"])`)
 		src = replaceOnce(t, src, title, `[for k in local.ids : local.table[k]]`)
