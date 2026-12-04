@@ -93,7 +93,7 @@ type sequenceProjection struct {
 
 func sequenceConstructor(expr *hclsyntax.FunctionCallExpr) bool {
 	switch strings.TrimPrefix(expr.Name, "core::") {
-	case "concat", "slice", "reverse", "flatten", "compact", "distinct", "sort", "tolist", "toset", "values":
+	case "concat", "slice", "reverse", "flatten", "compact", "distinct", "sort", "tolist", "toset", "values", "coalescelist":
 		return true
 	default:
 		return false
@@ -129,6 +129,8 @@ func (a *expressionReader) readSequenceCall(e hcl.Expression, p position, bound 
 		result = a.readConcat(call, p, bound)
 	case "values":
 		result, ok = a.readValues(call, p, bound)
+	case "coalescelist":
+		result, ok = a.readCoalescelist(call, p, bound)
 	case "slice":
 		if a.hasBoundSelection(call, bound) {
 			return value{}, false
