@@ -67,7 +67,7 @@ func (a *expressionReader) readFilteredSequence(call *hclsyntax.FunctionCallExpr
 		}
 	}
 	input := filterInput{remaining: maxFilterTerms, allStrings: true, sort: name == "sort"}
-	if !a.collectFilterInput(call.Args[0], p, &input) || a.err != nil {
+	if _, ok := a.collectFilterInput(call.Args[0], p, &input); !ok || a.err != nil {
 		// A public list with unknown contents leaves sort's result unknown.
 		// Other operands of an enclosing concat can still be inspected.
 		if name == "sort" && !a.evaluate(call.Args[0]).ContainsMarked() {
@@ -154,10 +154,11 @@ func (a *expressionReader) compactFixedMembers(call *hclsyntax.FunctionCallExpr,
 	return result, a.err == nil
 }
 
-func (a *expressionReader) collectFilterInput(e hcl.Expression, p position, input *filterInput) bool {
+// Report whether the successfully collected expression must produce a tuple.
+func (a *expressionReader) collectFilterInput(e hcl.Expression, p position, input *filterInput) (tuple, ok bool) {
 	// A small graph of concatenated local aliases can expand to many segments.
 	if input.remaining == 0 {
-		return false
+		return false, false
 	}
 	input.remaining--
 	var use *origin
@@ -167,7 +168,7 @@ func (a *expressionReader) collectFilterInput(e hcl.Expression, p position, inpu
 		_, shadowed := a.scope["local"]
 		if ok && !shadowed && a.locals[attr.Name] != nil {
 			if a.visiting[attr.Name] {
-				return false
+				return false, false
 			}
 			if a.visiting == nil {
 				a.visiting = map[string]bool{}
@@ -185,31 +186,31 @@ func (a *expressionReader) collectFilterInput(e hcl.Expression, p position, inpu
 	}
 	raw := a.evaluate(e)
 	if raw.ContainsMarked() || raw.IsNull() {
-		return false
+		return false, false
 	}
 	if raw.IsWhollyKnown() {
 		traced := a.read(e, p)
 		if use != nil {
 			traced.use = use
 		}
-		return a.appendFilterTerms(input, e, raw, traced, false, p.element())
+		return raw.Type().IsTupleType(), a.appendFilterTerms(input, e, raw, traced, false, p.element())
 	}
 	if cond, ok := e.(*hclsyntax.ConditionalExpr); ok {
 		arms, public := a.conditionalArms(cond)
 		if !public {
-			return false
+			return false, false
 		}
 		if arms[0].RawEquals(arms[1]) {
 			traced := fromValue(arms[0], origin{Range: e.Range()}, p)
-			return a.appendFilterTerms(input, e, arms[0], traced, false, p.element())
+			return arms[0].Type().IsTupleType(), a.appendFilterTerms(input, e, arms[0], traced, false, p.element())
 		}
 		start := len(input.terms)
 		if !a.appendFilterTerms(input, cond.TrueResult, arms[0], value{}, true, p.element()) {
-			return false
+			return false, false
 		}
 		middle := len(input.terms)
 		if !a.appendFilterTerms(input, cond.FalseResult, arms[1], value{}, true, p.element()) {
-			return false
+			return false, false
 		}
 		if !input.nonprimitive {
 			if input.set {
@@ -218,29 +219,36 @@ func (a *expressionReader) collectFilterInput(e hcl.Expression, p position, inpu
 				a.retainFilterPrefix(input, start, middle, arms, origin{Range: cond.Range()}, p.element())
 			}
 		}
-		return true
+		return arms[0].Type().IsTupleType() && arms[1].Type().IsTupleType(), true
 	}
 	if call := nativeCall(e, "concat"); call != nil {
 		start := len(input.terms)
+		hasTuple := false
 		for _, arg := range call.Args {
-			if !a.collectFilterInput(arg, p, input) {
-				return false
+			argTuple, ok := a.collectFilterInput(arg, p, input)
+			if !ok {
+				return false, false
 			}
+			hasTuple = hasTuple || argTuple
 		}
-		return !input.preserveTypes || a.convertIterationConcat(call, raw.Type(), input.terms[start:], &input.remaining)
+		// An unknown length can erase concat's cty return type. Any tuple
+		// operand still guarantees a tuple, including through a nested alias.
+		target := raw.Type()
+		tuple := target.IsTupleType() || target == cty.DynamicPseudoType && hasTuple
+		return tuple, !input.preserveTypes || tuple || convertIterationList(target, input.terms[start:], &input.remaining)
 	}
 	if input.sort && raw.IsKnown() && (raw.Type().IsTupleType() || raw.Type().IsListType()) {
 		traced := a.read(e, p)
 		if use != nil {
 			traced.use = use
 		}
-		return a.appendFilterTerms(input, e, raw, traced, false, p.element())
+		return raw.Type().IsTupleType(), a.appendFilterTerms(input, e, raw, traced, false, p.element())
 	}
 	if use != nil {
 		// A local definition may itself be an alias.
 		return a.collectFilterInput(e, p, input)
 	}
-	return false
+	return false, false
 }
 
 // A common prefix contributes once, before either arm's optional remainder.

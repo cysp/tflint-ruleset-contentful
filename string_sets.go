@@ -258,7 +258,7 @@ func (a *expressionReader) setOperandMembers(e hcl.Expression, p position, budge
 		knownString = converted.Type().ElementType() == cty.String
 	}
 	input := filterInput{remaining: *budget, allStrings: true, set: true}
-	if !a.collectFilterInput(source, p, &input) || input.nonprimitive {
+	if _, ok := a.collectFilterInput(source, p, &input); !ok || input.nonprimitive {
 		return nil, false
 	}
 	*budget = input.remaining
