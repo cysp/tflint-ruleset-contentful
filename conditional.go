@@ -65,11 +65,26 @@ func (a *diagnostics) checkChoices(v value, check func(*diagnostics, value)) {
 }
 
 func (d diagnostics) shared(other diagnostics) diagnostics {
-	present := make(map[issue]bool, len(other))
-	for _, i := range other {
-		present[i] = true
+	// A misplaced selector has the same cause and repair site even when
+	// different concrete types reject it. Keep a concrete context if shared.
+	present := make(map[diagnostic]bool, len(other))
+	for _, finding := range other {
+		present[finding] = true
+		if finding.selector != "" {
+			finding.context = ""
+			present[finding] = true
+		}
 	}
-	return slices.DeleteFunc(d, func(i issue) bool { return !present[i] })
+	common := d[:0]
+	for _, finding := range d {
+		if finding.selector != "" && !present[finding] {
+			finding.context = ""
+		}
+		if present[finding] {
+			common = append(common, finding)
+		}
+	}
+	return common
 }
 
 // A conditional can select an entire collection or field. In that case its

@@ -49,34 +49,61 @@ type issue struct {
 	at      hcl.Range
 }
 
-type diagnostics []issue
+type diagnostic struct {
+	message, location string
+	at                hcl.Range
+	selector, context string
+	item              bool
+}
+
+type diagnostics []diagnostic
+
+func (d diagnostic) issue() issue {
+	message := d.message
+	if d.selector != "" {
+		context := d.context
+		if context == "" {
+			context = "any possible field context"
+			if d.item {
+				context = "any possible Array item context"
+			}
+		}
+		message = d.selector + " does not apply to " + context
+	}
+	return issue{message + d.location, d.at}
+}
 
 func (d *diagnostics) report(at origin, format string, args ...any) {
-	message := fmt.Sprintf(format, args...)
+	d.record(at, diagnostic{message: fmt.Sprintf(format, args...)})
+}
+
+func (d *diagnostics) record(at origin, finding diagnostic) {
 	if at.path != "" {
-		message = fmt.Sprintf("%s (at %q)", message, at.path)
+		finding.location = fmt.Sprintf(" (at %q)", at.path)
 	}
 	for site := at.source; site != nil; site = site.source {
 		if site.Filename == decodedTemplateFile {
-			message += fmt.Sprintf(" (template line %d, column %d", site.Start.Line, site.Start.Column)
+			finding.location += fmt.Sprintf(" (template line %d, column %d", site.Start.Line, site.Start.Column)
 		} else {
 			filename := site.Filename
 			if filepath.Dir(filename) == filepath.Dir(at.Filename) {
 				filename = filepath.Base(filename)
 			}
-			message += fmt.Sprintf(" (source %s:%d:%d", filename, site.Start.Line, site.Start.Column)
+			finding.location += fmt.Sprintf(" (source %s:%d:%d", filename, site.Start.Line, site.Start.Column)
 		}
 		if site.path != "" {
-			message += fmt.Sprintf(", value path %q", site.path)
+			finding.location += fmt.Sprintf(", value path %q", site.path)
 		}
-		message += ")"
+		finding.location += ")"
 	}
 	if at.inputs == nil {
-		*d = append(*d, issue{message, at.Range})
+		finding.at = at.Range
+		*d = append(*d, finding)
 		return
 	}
 	for _, input := range at.inputs {
-		*d = append(*d, issue{message, input})
+		finding.at = input
+		*d = append(*d, finding)
 	}
 }
 
@@ -285,7 +312,7 @@ func (a *diagnostics) checkValidation(v value, c fieldContext, node string) {
 				continue
 			}
 		} else if !c.allows(k) {
-			a.report(v.placement(arg.keyAt), "%s does not apply to %s", k, c)
+			a.record(v.placement(arg.keyAt), diagnostic{selector: k, context: c.String(), item: c.item})
 			continue
 		}
 		a.argument(k, arg)

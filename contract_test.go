@@ -138,7 +138,7 @@ func TestSelectorContexts(t *testing.T) {
 				issues.validation(rule, ctx, "")
 				if len(issues) == 0 {
 					accepted = append(accepted, selector)
-				} else if len(issues) != 1 || issues[0].message != selector+" does not apply to "+ctx.String() {
+				} else if len(issues) != 1 || issues[0].issue().message != selector+" does not apply to "+ctx.String() {
 					t.Errorf("%s: unexpected findings %v", selector, issues)
 				}
 			}
@@ -183,13 +183,13 @@ func TestRichTextResourceSources(t *testing.T) {
 	}
 }
 
-func checkIssue(t *testing.T, issues []issue, want string) {
+func checkIssue(t *testing.T, issues diagnostics, want string) {
 	t.Helper()
 	if want == "" {
 		if len(issues) != 0 {
 			t.Fatalf("unexpected issues: %v", issues)
 		}
-	} else if len(issues) != 1 || !strings.Contains(issues[0].message, want) {
+	} else if len(issues) != 1 || !strings.Contains(issues[0].issue().message, want) {
 		t.Fatalf("want one issue containing %q, got %v", want, issues)
 	}
 }

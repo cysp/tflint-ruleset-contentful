@@ -61,7 +61,7 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 		}
 	}
 	bindings := expandedAttributes{reader: &reader}
-	var findings diagnostics
+	var findings []issue
 	seen := map[issue]bool{}
 	for _, block := range resources.Blocks {
 		resource := sources.resources[block.Labels[1]]
@@ -82,7 +82,8 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 			})
 			var instanceFindings diagnostics
 			instanceFindings.checkFields(list, spaceID)
-			for _, finding := range instanceFindings {
+			for _, diagnostic := range instanceFindings {
+				finding := diagnostic.issue()
 				if !seen[finding] {
 					seen[finding] = true
 					findings = append(findings, finding)

@@ -256,6 +256,7 @@ func TestTFLint(t *testing.T) {
 	t.Run("sequence operations", testSequenceOperations)
 	t.Run("partial JSON sequences", testPartialJSONSequences)
 	t.Run("conditional agreement", testConditionalAgreement)
+	t.Run("conditional selector contexts", testConditionalSelectorContexts)
 	t.Run("validation use sites", testValidationUseSites)
 	t.Run("bound and source use sites", testBoundAndSourceUseSites)
 	t.Run("shared local", func(t *testing.T) {
