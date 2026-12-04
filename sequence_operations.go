@@ -88,7 +88,7 @@ func (a *expressionReader) readSetConversion(call *hclsyntax.FunctionCallExpr, h
 				source = branch
 			}
 		}
-		if !a.publicSources(source, a.scope, map[string]bool{}, true) {
+		if !a.publicSources(source, a.scope, map[string]bool{}, collectionInput) {
 			return value{at: at, marked: true}, true
 		}
 	}
@@ -103,7 +103,7 @@ func (a *expressionReader) readSetConversion(call *hclsyntax.FunctionCallExpr, h
 		return value{}, false
 	}
 	source, target := raw.Type(), host.Type()
-	if !target.IsSetType() && !(target.IsListType() && source.IsSetType()) {
+	if !target.IsSetType() && (!target.IsListType() || !source.IsSetType()) {
 		return value{}, false
 	}
 	if !source.IsSetType() && !source.IsListType() && !source.IsTupleType() {

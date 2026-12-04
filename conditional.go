@@ -3,79 +3,11 @@ package main
 import (
 	"maps"
 	"slices"
-	"strings"
 
-	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 )
-
-// A function such as can can return an unmarked result derived from protected
-// data. Speculation requires public sources as well as public evaluated values.
-func (a *expressionReader) publicExpression(e hcl.Expression, scope iterationScope, locals map[string]bool) bool {
-	return a.publicSources(e, scope, locals, false)
-}
-
-// file reads plain text and propagates its path's marks. Collection
-// operations can use that guarantee. A template can introduce its own marks.
-func (a *expressionReader) publicSources(e hcl.Expression, scope iterationScope, locals map[string]bool, allowFile bool) bool {
-	node, native := e.(hclsyntax.Node)
-	if !native {
-		return false
-	}
-	public := true
-	_ = hclsyntax.VisitAll(node, func(n hclsyntax.Node) hcl.Diagnostics {
-		switch v := n.(type) {
-		case *hclsyntax.LiteralValueExpr:
-			public = public && !v.Val.ContainsMarked()
-		case *hclsyntax.FunctionCallExpr:
-			_, pure := pureFunctions[v.Name]
-			name := strings.TrimPrefix(v.Name, "core::")
-			public = public && (pure || allowFile && name == "file") && name != "sensitive"
-		}
-		return nil
-	})
-	if !public {
-		return false
-	}
-	for _, tr := range e.Variables() {
-		if b, bound := scope[tr.RootName()]; bound {
-			if b.publicSource == nil || !b.publicSource(b.step.index, tr) {
-				return false
-			}
-			continue
-		}
-		if len(tr) < 2 {
-			return false
-		}
-		attr, ok := tr[1].(hcl.TraverseAttr)
-		if !ok {
-			return false
-		}
-		switch tr.RootName() {
-		case "var":
-			if a.rootVars[attr.Name] != publicInput {
-				return false
-			}
-		case "local":
-			if _, seen := locals[attr.Name]; !seen {
-				expr := a.locals[attr.Name]
-				if expr == nil {
-					return false
-				}
-				locals[attr.Name] = false
-				locals[attr.Name] = a.publicSources(expr, nil, locals, allowFile)
-			}
-			if !locals[attr.Name] {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
-}
 
 // Use HCL's own result-type unification, including object-to-map and null
 // conversions. Failure in an arm that might never be selected yields no proof.
