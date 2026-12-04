@@ -292,6 +292,9 @@ func (a *expressionReader) readReference(e hcl.Expression, p position, keys []so
 		return a.readSource(b.source, p, slices.Concat([]sourceStep{step}, steps), b.outer, member.or(bound))
 	}
 	if call, ok := e.(*hclsyntax.FunctionCallExpr); ok {
+		if zip := nativeCall(call, "zipmap"); zip != nil {
+			return a.readZipmap(call, zip, p, keys, bound)
+		}
 		if conversion := a.collectionConversion(call); conversion != nil {
 			return a.readConversion(conversion, call, p, keys, bound)
 		}
