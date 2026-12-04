@@ -22,6 +22,7 @@ locals {
   converted=setunion(["SITE", 1],toset(var.pick ? ["HELP"] : []))
   marked=setunion(["SITE"], var.pick ? [sensitive("HELP")] : [])
   once=uuid()
+  released=nonsensitive(sensitive("SITE"))
   bad=jsonencode({size={min=8,max=2}})
   good=jsonencode({size={min=1,max=2}})
 }
@@ -30,6 +31,32 @@ locals {
 		name, guard string
 		warn        bool
 	}{
+		{"any required", `anytrue([for id in local.ids:id=="SITE"])`, true},
+		{"all possible", `core::alltrue([for id in local.ids:id!="GONE"])`, true},
+		{"required false", `!alltrue([for id in local.ids:id!="SITE"])`, true},
+		{"sorted set", `anytrue([for id in sort(tolist(local.ids)):id=="SITE"])`, true},
+		{"set key is the member", `alltrue([for k,id in local.ids:k==id])`, true},
+		{"ordered position is optional", `anytrue([for i,id in sort(tolist(local.ids)):i==0 && id=="SITE"])`, false},
+		{"list conversion has no proven position", `anytrue([for i,id in tolist(local.ids):i==0 && id=="SITE"])`, false},
+		{"empty universal", `alltrue([for id in local.ids:false if id=="GONE"])`, true},
+		{"empty existential", `!anytrue([for id in local.ids:true if id=="GONE"])`, true},
+		{"null is not true", `!alltrue([for id in local.ids:id=="SITE"?null:true])`, true},
+		{"all nulls", `!anytrue([for id in local.ids:null])`, true},
+		{"converted Boolean strings", `anytrue([for id in local.ids:id=="SITE"?"true":"false"])`, true},
+		{"invalid optional Boolean", `anytrue([for id in local.ids:id=="SITE"?"true":"invalid"])`, false},
+		{"invalid optional lookup", `alltrue([for id in local.ids:{SITE=false}[id]])`, false},
+		{"negative witness cannot hide a bad optional lookup", `!alltrue([for id in local.ids:{SITE=false}[id]])`, false},
+		{"optional filtered before lookup", `!alltrue([for id in local.ids:{SITE=false}[id] if id=="SITE"])`, true},
+		{"unknown row", `anytrue([for id in local.ids: id==var.key])`, false},
+		{"declared protected row", `anytrue([for id in local.ids:id==var.secret])`, false},
+		{"marked result", `anytrue([for id in local.ids:sensitive(id=="SITE")])`, false},
+		{"possibly marked optional result", `anytrue([for id in local.ids:id=="SITE"?true:sensitive(false)])`, false},
+		{"explicitly released match", `anytrue([for id in local.ids:id==local.released])`, true},
+		{"volatile row", `anytrue([for id in local.ids:uuid()!=id])`, false},
+		{"direct partial sequence", `anytrue(concat([true],var.pick ? [false]:[]))`, true},
+		{"direct optional witness", `anytrue(concat([false],var.pick ? [true]:[]))`, false},
+		{"any optional", `anytrue([for id in local.ids:id=="HELP"])`, false},
+		{"all optional", `alltrue([for id in local.ids:id!="HELP"])`, false},
 		{"required", `contains(local.ids,"SITE")`, true},
 		{"nonempty", `length(local.ids)>0`, true},
 		{"excluded", `!core::contains(local.ids,"GONE")`, true},
@@ -117,6 +144,24 @@ locals {
 		}
 	})
 
+	t.Run("nested quantifier uses both iterator scopes", func(t *testing.T) {
+		src := replaceOnce(t, base, "validations = local.rules", `validations = [for lookup in ["SITE"]: anytrue([for local in local.ids:local==lookup]) ? local.bad : local.good]`)
+		writeFile(t, path, src)
+		lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
+		writeFile(t, path, replaceOnce(t, src, "min=8,max=2", "min=1,max=2"))
+		lint(t, root)
+	})
+	t.Run("ephemeral row", func(t *testing.T) {
+		src := replaceOnce(t, base, "validations = local.rules", `validations = [anytrue([for id in local.ids:id==nonsensitive(var.temp)]) ? local.bad : local.good]`) + `
+variable "temp" {
+  type=string
+  ephemeral=true
+}
+`
+		writeFile(t, path, src)
+		t.Setenv("TF_VAR_temp", "SITE")
+		lint(t, root)
+	})
 	t.Run("predicate in a comprehension filter", func(t *testing.T) {
 		src := replaceOnce(t, base, "validations = local.rules", `validations = [for id in ["SITE","HELP"] : local.bad if contains(local.ids,id)]`)
 		writeFile(t, path, src)

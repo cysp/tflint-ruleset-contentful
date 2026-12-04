@@ -15,15 +15,31 @@ import (
 // known. Map those members in their own scopes, including optional rows when
 // checking whether an invalid lookup could prevent the comprehension returning.
 func (a *expressionReader) projectPartialFor(e *hclsyntax.ForExpr) *forProjection {
-	if e.KeyExpr != nil {
+	budget := maxFilterTerms
+	result := &forProjection{}
+	if !a.visitPartialRows(e, false, &budget, func(row iterationScope, v cty.Value, optional bool) bool {
+		if v.Type() == cty.DynamicPseudoType {
+			return false
+		}
+		result.append(row, optional)
+		return true
+	}) {
 		return nil
+	}
+	return result
+}
+
+// Visit every possible row, including optional rows whose evaluation can fail.
+func (a *expressionReader) visitPartialRows(e *hclsyntax.ForExpr, orderIndependent bool, budget *int, visit func(iterationScope, cty.Value, bool) bool) bool {
+	if e.KeyExpr != nil {
+		return false
 	}
 	outer, prior := a.scope, a.err
 	defer func() { a.scope, a.err = outer, prior }()
 	a.err = nil
-	terms, ok := a.iterationTerms(e.CollExpr)
-	if !ok || a.err != nil {
-		return nil
+	input := a.iterationTerms(e.CollExpr, orderIndependent, budget)
+	if input == nil || a.err != nil {
+		return false
 	}
 	// Resolve external references once. Only the variables introduced by this
 	// comprehension change between rows, even if they shadow "local" or "each".
@@ -44,18 +60,17 @@ func (a *expressionReader) projectPartialFor(e *hclsyntax.ForExpr) *forProjectio
 	}
 	body := context(e.ValExpr)
 	if body == nil {
-		return nil
+		return false
 	}
 	var filter *hcl.EvalContext
 	if e.CondExpr != nil {
 		filter = context(e.CondExpr)
 		if filter == nil {
-			return nil
+			return false
 		}
 	}
-	result := &forProjection{}
-	fixed := true
-	for i, term := range terms {
+	fixed := input.ordered
+	for i, term := range input.terms {
 		row := maps.Clone(scope)
 		elem := row[e.ValVar]
 		elem.val, elem.witness = term.member, term.source
@@ -63,7 +78,9 @@ func (a *expressionReader) projectPartialFor(e *hclsyntax.ForExpr) *forProjectio
 		vars := map[string]cty.Value{e.ValVar: elem.val}
 		if e.KeyVar != "" {
 			index := row[e.KeyVar]
-			if fixed {
+			if input.setKeys {
+				index.val = term.member
+			} else if fixed {
 				index.val = cty.NumberIntVal(int64(i))
 			}
 			vars[e.KeyVar], row[e.KeyVar] = index.val, index
@@ -76,7 +93,7 @@ func (a *expressionReader) projectPartialFor(e *hclsyntax.ForExpr) *forProjectio
 			raw, diags := e.CondExpr.Value(ctx)
 			cond, err := convert.Convert(raw, cty.Bool)
 			if diags.HasErrors() || err != nil || cond.IsMarked() || cond.Range().CouldBeNull() {
-				return nil
+				return false
 			}
 			if !cond.IsKnown() {
 				optional = true
@@ -87,13 +104,15 @@ func (a *expressionReader) projectPartialFor(e *hclsyntax.ForExpr) *forProjectio
 		ctx := body.NewChild()
 		ctx.Variables = vars
 		v, diags := e.ValExpr.Value(ctx)
-		if diags.HasErrors() || v.Type() == cty.DynamicPseudoType || v.ContainsMarked() ||
+		if diags.HasErrors() || v.ContainsMarked() ||
 			!v.IsWhollyKnown() && !resolvedIterationIndex(e.ValExpr, ctx) {
-			return nil
+			return false
 		}
-		result.append(row, optional)
+		if !visit(row, v, optional) {
+			return false
+		}
 	}
-	return result
+	return a.err == nil
 }
 
 // A known key into a known collection can select a partially known validation.
@@ -126,45 +145,64 @@ func resolvedIterationIndex(expr hcl.Expression, ctx *hcl.EvalContext) bool {
 
 // Sort converts its members to strings. An unsorted sequence keeps the type
 // Terraform produced at each nested concat and conditional.
-func (a *expressionReader) iterationTerms(expr hcl.Expression) ([]filterTerm, bool) {
+type iterationInput struct {
+	terms   []filterTerm
+	ordered bool
+	setKeys bool // Terraform binds a set's member as both key and value.
+}
+
+func (a *expressionReader) iterationTerms(expr hcl.Expression, orderIndependent bool, budget *int) *iterationInput {
 	outer := a.scope
 	defer func() { a.scope = outer }()
 	expr, a.scope = a.localDefinition(expr)
-	budget := maxFilterTerms
-	if source := a.setSource(expr, &budget); source.op != nil {
-		if !source.ordered {
-			return nil, false
+	if source := a.setSource(expr, budget); source.op != nil {
+		if !source.ordered && !orderIndependent {
+			return nil
 		}
-		members := a.publicSetMembers(source, &budget)
+		members := a.publicSetMembers(source, budget)
 		if members == nil {
-			return nil, false
+			return nil
+		}
+		// Reusing a cached membership proof still visits every candidate row.
+		if orderIndependent {
+			if len(members) > *budget {
+				return nil
+			}
+			*budget -= len(members)
 		}
 		terms := slices.Collect(maps.Values(members))
-		sortIterationTerms(terms)
-		return terms, true
+		if source.ordered {
+			sortIterationTerms(terms)
+		} else {
+			for i := range terms {
+				terms[i].member = terms[i].key.value()
+			}
+		}
+		return &iterationInput{terms: terms, ordered: source.ordered, setKeys: setOperation(expr) != nil || nativeCall(expr, "toset") != nil}
 	}
 	if a.publicRepeatableValue(expr) == cty.NilVal {
-		return nil, false
+		return nil
 	}
 	sorted := nativeCall(expr, "sort")
 	if sorted != nil {
 		if len(sorted.Args) != 1 {
-			return nil, false
+			return nil
 		}
 		expr = sorted.Args[0]
 	}
-	input := filterInput{remaining: maxFilterTerms, allStrings: true, preserveTypes: sorted == nil}
+	input := filterInput{remaining: *budget, allStrings: true, preserveTypes: sorted == nil}
 	if _, ok := a.collectFilterInput(expr, jsonValue, &input); !ok || input.nonprimitive {
-		return nil, false
+		return nil
 	}
+	*budget = input.remaining
 	terms := input.terms
 	if sorted != nil {
 		if slices.ContainsFunc(terms, func(t filterTerm) bool { return t.key.null }) {
-			return nil, false
+			return nil
 		}
 		sortIterationTerms(terms)
 	}
-	return terms, true
+	return &iterationInput{terms: terms, ordered: true}
 }
 
 func sortIterationTerms(terms []filterTerm) {

@@ -53,6 +53,12 @@ func (a *expressionReader) setScalar(e hcl.Expression, budget *int) cty.Value {
 		op.RHS = &hclsyntax.LiteralValueExpr{Val: right}
 		replay = &op
 	case *hclsyntax.FunctionCallExpr:
+		if call := nativeCall(expr, "anytrue"); call != nil && len(call.Args) == 1 {
+			return a.booleanFold(call.Args[0], true, budget)
+		}
+		if call := nativeCall(expr, "alltrue"); call != nil && len(call.Args) == 1 {
+			return a.booleanFold(call.Args[0], false, budget)
+		}
 		return a.setPredicate(expr, budget)
 	default:
 		return cty.NilVal
@@ -227,4 +233,44 @@ func (m stringMembers) length() cty.Value {
 	}
 	return cty.UnknownVal(cty.Number).Refine().NotNull().
 		NumberRangeInclusive(cty.NumberIntVal(required), cty.NumberIntVal(int64(len(m)))).NewValue()
+}
+
+// Terraform accepts list(bool). Nulls do not witness anytrue, and do witness
+// failure for alltrue. Every possible row must still evaluate and convert,
+// even after a required row has already determined the Boolean result.
+func (a *expressionReader) booleanFold(e hcl.Expression, anyTrue bool, budget *int) cty.Value {
+	outer := a.scope
+	defer func() { a.scope = outer }()
+	e, a.scope = a.localDefinition(e)
+	required, possible := false, false
+	visit := func(_ iterationScope, v cty.Value, optional bool) bool {
+		b, err := convert.Convert(v, cty.Bool)
+		if err != nil || !b.IsKnown() || b.IsMarked() {
+			return false
+		}
+		if (!b.IsNull() && b.True()) == anyTrue {
+			possible = true
+			required = required || !optional
+		}
+		return true
+	}
+	if f, ok := e.(*hclsyntax.ForExpr); ok {
+		if !a.visitPartialRows(f, true, budget, visit) {
+			return cty.NilVal
+		}
+	} else {
+		input := a.iterationTerms(e, true, budget)
+		if input == nil {
+			return cty.NilVal
+		}
+		for _, t := range input.terms {
+			if !visit(nil, t.member, t.source == nil) {
+				return cty.NilVal
+			}
+		}
+	}
+	if required != possible {
+		return cty.NilVal
+	}
+	return cty.BoolVal(required == anyTrue)
 }
