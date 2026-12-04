@@ -79,6 +79,7 @@ type value struct {
 	members     map[string]value
 	elements    []value
 	unknownKeys bool
+	choices     *[2]value // HCL-converted results of an unresolved public conditional
 
 	marked           bool // protected, including when an unresolved operation can promote a nested mark
 	partialSetMember bool // may coalesce with another member when its value becomes known
@@ -270,6 +271,15 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 		if branch := a.selectedBranch(n, bound); branch != nil {
 			return a.readBound(branch, p, bound)
 		}
+		if _, project := p.(schemaPosition); project && p != spaceIDAttribute {
+			if arms, ok := a.conditionalArms(n); ok {
+				v := a.readEvaluated(e, p, bound)
+				if v.kind == "" && !v.marked {
+					v.choices = &[2]value{fromValue(arms[0], at, p), fromValue(arms[1], at, p)}
+				}
+				return v
+			}
+		}
 	case *hclsyntax.ForExpr:
 		if result, ok := a.readFor(n, p, bound); ok {
 			return result
@@ -347,6 +357,13 @@ func (a *expressionReader) readJSONTemplate(e hcl.Expression, p position, bound 
 }
 
 func (v *value) placeTemplate(at origin) {
+	if v.choices != nil {
+		choices := *v.choices
+		for i := range choices {
+			choices[i].placeTemplate(at)
+		}
+		v.choices = &choices
+	}
 	if v.at.Filename == decodedTemplateFile {
 		if v.kind == "duplicate JSON member" && !at.inexact {
 			at.path += v.at.path

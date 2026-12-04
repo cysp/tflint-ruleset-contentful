@@ -48,6 +48,8 @@ In `concat(var.optional_rules, [local.required_rule])`, the required rule is pre
 
 In a tuple comprehension over a known collection, the ruleset checks rows whose filter is known to be true. An optional prefix can leave a later rule's output index unknown.
 
+When a public root input selects between two known values, the ruleset can report a mistake shared by both. For example, `jsonencode(var.pick ? {size={min=9,max=2}} : {size={min=8,max=1}})` points to the conditional and identifies `/size/max`. Terraform's type conversions apply before the comparison. If one choice is valid, binding the input can reveal which choice applies. The comparison covers public root inputs, local aliases and operators on those inputs. Protected choices stay opaque. Within one validation the ruleset compares up to five unresolved conditionals together.
+
 Indexing and slicing can still identify a rule before the first optional segment. For example, `concat([local.rule], var.optional_rules)[0]` and `slice(concat([local.rule], var.optional_rules), 0, 1)` both select `local.rule`. At the other end, `element(concat(var.optional_rules, [local.rule]), -1)` always selects the last rule. Index `[0]` on that same sequence depends on the optional prefix.
 
 Terraform JSON interpolation-only templates use the same field and item checks. For example, `${jsonencode({enabledMarks = [var.mark, "itlaic"]})}` reports the literal typo even if `var.mark` is unknown. A finding inside an escaped template points to its JSON string. When the output index is known, the message includes the path to the error. After an optional prefix, the message gives the line and column in the decoded template and, when needed, the path within the value produced by that expression.

@@ -1,0 +1,154 @@
+//go:build integration
+
+package main
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func testConditionalAgreement(t *testing.T) {
+	const original = `[jsonencode({ regexp = { pattern = "^abc$", flags = "sumi" } })]`
+	const defs = "\nvariable \"pick\" { type = bool }\n"
+	const selectBounds = "var.pick ? {size={min=9,max=2}} : {size={min=8,max=1}}"
+	const issue = "size.max must be at least min"
+	for _, tc := range []struct{ name, rule, condition, wanted string }{
+		{"payload", "jsonencode(" + selectBounds + ")", selectBounds, issue + ` (at "/size/max")`},
+		{"subobject", "jsonencode({size=var.pick ? {min=9,max=2} : {min=8,max=1}})", "var.pick ? {min=9,max=2} : {min=8,max=1}", issue + ` (at "/max")`},
+		{"encoded arms", "var.pick ? jsonencode({size={min=9,max=2}}) : jsonencode({size={min=8,max=1}})", "var.pick ? jsonencode({size={min=9,max=2}}) : jsonencode({size={min=8,max=1}})", issue + ` (at "/size/max")`},
+		{"other selector", "var.pick ? jsonencode({unique=1}) : jsonencode({unique=2})", "var.pick ? jsonencode({unique=1}) : jsonencode({unique=2})", "unique must be boolean (got number)" + ` (at "/unique")`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fixture(t)
+			p := filepath.Join(root, "main.tf")
+			src := replaceOnce(t, readFile(t, p), original, "["+tc.rule+"]") + defs
+			writeFile(t, p, src)
+			command(t, root, 0, "terraform", "validate")
+			lintSpans(t, root, "main.tf", src, map[string]string{tc.wanted: tc.condition})
+			if strings.Contains(tc.rule, "min=8") {
+				writeFile(t, p, replaceOnce(t, src, "min=8", "min=0"))
+			} else {
+				writeFile(t, p, replaceOnce(t, src, "unique=2", "unique=true"))
+			}
+			lint(t, root)
+		})
+	}
+	t.Run("validation list and field collections", func(t *testing.T) {
+		const list = "var.pick ? [jsonencode({size={min=9,max=2}})] : [jsonencode({size={min=8,max=1}})]"
+		const field = `{id="title",name="Title",type="Symbol",required=true,localized=false,validations=[jsonencode({size={min=9,max=2}})]}`
+		selected := "var.pick ? " + field + " : " + strings.Replace(field, "min=9", "min=8", 1)
+		const extra = `{id="subtitle",name="Subtitle",type="Symbol",required=false,localized=false,validations=[]}`
+		fields := "var.pick ? [" + field + "," + extra + "] : [" + strings.Replace(field, "min=9", "min=8", 1) + "]"
+		const item = `{type="Symbol",validations=[jsonencode({size={min=8,max=2}})]}`
+		items := "var.pick ? " + item + " : " + strings.Replace(item, "min=8", "min=9", 1)
+		const rich = `var.pick ? [jsonencode({enabledNodeTypes=["embedded-resource-block"]})] : [jsonencode({enabledNodeTypes=["embedded-resource-block","paragraph"]})]`
+		const richRule = `var.pick ? jsonencode({enabledNodeTypes=["embedded-resource-block"]}) : jsonencode({enabledNodeTypes=["embedded-resource-block","paragraph"]})`
+		for _, tc := range []struct{ name, fields, span, message, before, after string }{
+			{"rules", "[" + strings.Replace(field, "[jsonencode({size={min=9,max=2}})]", list, 1) + "]", list, issue + ` (at "/0/size/max")`, "min=8", "min=1"},
+			{"field", "concat([" + selected + "],var.pick ? [" + extra + "] : [])", selected, issue + ` (at "/validations/0/size/max")`, "min=8", "min=1"},
+			{"fields", fields, fields, issue + ` (at "/0/validations/0/size/max")`, "min=8", "min=1"},
+			{"items", `[{id="tags",name="Tags",type="Array",required=false,localized=false,items=` + items + "}]", items, issue + ` (at "/validations/0/size/max")`, "min=8", "min=1"},
+			{"resource nodes", "[merge(local.rich_field,{validations=" + rich + "})]", rich, `enabled embedded-resource-block requires nodes.embedded-resource-block.allowedResources (at "/0/enabledNodeTypes/0")`, `"embedded-resource-block","paragraph"`, `"paragraph"`},
+			{"encoded resource node rule", "[merge(local.rich_field,{validations=[" + richRule + "]})]", richRule, `enabled embedded-resource-block requires nodes.embedded-resource-block.allowedResources (at "/enabledNodeTypes/0")`, `"embedded-resource-block","paragraph"`, `"paragraph"`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := fixture(t)
+				path := filepath.Join(root, "override.tf")
+				source := `resource "contentful_content_type" "article" {
+  fields = ` + tc.fields + "\n}\n"
+				writeFile(t, path, source)
+				writeFile(t, filepath.Join(root, "inputs.tf"), defs)
+				command(t, root, 0, "terraform", "validate")
+				lintSpans(t, root, "override.tf", source, map[string]string{tc.message: tc.span})
+				for _, pick := range []string{"true", "false"} {
+					t.Run(pick, func(t *testing.T) {
+						t.Setenv("TF_VAR_pick", pick)
+						lint(t, root, strings.Split(tc.message, " (at ")[0])
+					})
+				}
+				writeFile(t, path, replaceOnce(t, source, tc.before, tc.after))
+				lint(t, root)
+			})
+		}
+	})
+	t.Run("a field choice controls which checks apply", func(t *testing.T) {
+		root := fixture(t)
+		writeFile(t, filepath.Join(root, "inputs.tf"), defs)
+		path := filepath.Join(root, "override.tf")
+		const checks = `items={type="Symbol",validations=[jsonencode(var.pick ? {size={min=9,max=2}} : {size={min=8,max=1}})]}`
+		source := `resource "contentful_content_type" "article" {
+  fields = [{id="title",name="Title",localized=false,required=true,type=var.pick ? "Array" : "Symbol",` + checks + `}]
+}`
+		writeFile(t, path, source)
+		lint(t, root)
+		for _, pick := range []string{"true", "false"} {
+			t.Run(pick, func(t *testing.T) {
+				t.Setenv("TF_VAR_pick", pick)
+				if pick == "true" {
+					lint(t, root, issue)
+				} else {
+					lint(t, root)
+				}
+			})
+		}
+		source = strings.Replace(source, `"Array" : "Symbol"`, `"Text" : "Symbol"`, 1)
+		source = replaceOnce(t, source, checks, `validations=[jsonencode(var.pick ? {size={min=9,max=2}} : {size={min=8,max=1}})]`)
+		writeFile(t, path, source)
+		lint(t, root, issue)
+	})
+	t.Run("uncertain or protected choices", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		base := readFile(t, path) + defs
+		for _, rule := range []string{
+			"jsonencode(sensitive(var.pick) ? {size={min=9,max=2}} : {size={min=8,max=1}})",
+			"jsonencode(var.pick ? sensitive({size={min=9,max=2}}) : {size={min=8,max=1}})",
+			"jsonencode(var.pick ? {regexp={pattern=123,flags=\"\"}} : {regexp={pattern=456}})",
+			"jsonencode(var.pick ? {size={min=9,max=2}} : {size={min=8,max=element([],0)}})",
+		} {
+			writeFile(t, path, replaceOnce(t, base, original, "["+rule+"]"))
+			lint(t, root)
+		}
+	})
+	t.Run("protection survives an unmarked function result", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		const rule = `jsonencode(var.pick ? {size={min=9,max=local.cap}} : {size={min=8,max=1}})`
+		const inputs = `
+variable "probe" {
+  type = string
+  sensitive = true
+}
+locals { cap = can(tobool(var.probe)) ? 2 : 10 }
+`
+		source := replaceOnce(t, readFile(t, path), original, "["+rule+"]") + defs + inputs
+		for _, protected := range []bool{true, false} {
+			current := source
+			if !protected {
+				current = strings.Replace(current, "type = string\n  sensitive = true\n}", "type = string\n  sensitive = false\n}", 1)
+			}
+			writeFile(t, path, current)
+			for _, probe := range []string{"true", "invalid"} {
+				t.Setenv("TF_VAR_probe", probe)
+				if !protected && probe == "true" {
+					lint(t, root, issue)
+				} else {
+					lint(t, root)
+				}
+			}
+		}
+	})
+	t.Run("independent bounds", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		const bounds = "jsonencode({size={min=var.pick ? 8 : 9,max=var.other ? 2 : 1}})"
+		source := replaceOnce(t, readFile(t, path), original, "["+bounds+"]") + defs + "\nvariable \"other\" { type=bool }\n"
+		writeFile(t, path, source)
+		lintSpans(t, root, "main.tf", source, map[string]string{issue: "var.other ? 2 : 1"})
+		// The two mixed bindings must also agree. With this change one of
+		// the four combinations admits a value (min=8, max=8).
+		writeFile(t, path, replaceOnce(t, source, "2 : 1", "8 : 1"))
+		lint(t, root)
+	})
+}
