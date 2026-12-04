@@ -1,0 +1,181 @@
+package main
+
+import (
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
+)
+
+// HCL evaluates operators, including conversions and short-circuiting. Only
+// replace an operand when a finite set adds evidence the host could not see.
+func (a *expressionReader) setScalar(e hcl.Expression, budget *int) cty.Value {
+	if *budget <= 0 {
+		return cty.NilVal
+	}
+	*budget--
+	outer := a.scope
+	defer func() { a.scope = outer }()
+	e, a.scope = a.localDefinition(e)
+	var replay hclsyntax.Expression
+	switch expr := e.(type) {
+	case *hclsyntax.UnaryOpExpr:
+		v := a.setScalar(expr.Val, budget)
+		if v == cty.NilVal {
+			return cty.NilVal
+		}
+		op := *expr
+		op.Val = &hclsyntax.LiteralValueExpr{Val: v}
+		replay = &op
+	case *hclsyntax.BinaryOpExpr:
+		left, right := a.setScalar(expr.LHS, budget), a.setScalar(expr.RHS, budget)
+		if left == cty.NilVal && right == cty.NilVal {
+			return cty.NilVal
+		}
+		if left == cty.NilVal {
+			left = a.publicRepeatableValue(expr.LHS)
+		}
+		if right == cty.NilVal {
+			right = a.publicRepeatableValue(expr.RHS)
+		}
+		if left == cty.NilVal || right == cty.NilVal {
+			return cty.NilVal
+		}
+		if comparison := rangeComparison(expr.Op, left, right); comparison != cty.NilVal {
+			return comparison
+		}
+		op := *expr
+		op.LHS = &hclsyntax.LiteralValueExpr{Val: left}
+		op.RHS = &hclsyntax.LiteralValueExpr{Val: right}
+		replay = &op
+	case *hclsyntax.FunctionCallExpr:
+		return a.setPredicate(expr, budget)
+	default:
+		return cty.NilVal
+	}
+	v, d := replay.Value(nil)
+	if d.HasErrors() {
+		return cty.NilVal
+	}
+	return v
+}
+
+// cty's ordering functions conservatively leave touching bounds unknown.
+// Each ordering operator is monotone in either operand. Agreement at the
+// two opposite endpoints covers the interval, including its boundaries.
+func rangeComparison(op *hclsyntax.Operation, left, right cty.Value) cty.Value {
+	switch op {
+	case hclsyntax.OpGreaterThan, hclsyntax.OpGreaterThanOrEqual,
+		hclsyntax.OpLessThan, hclsyntax.OpLessThanOrEqual:
+	default:
+		return cty.NilVal
+	}
+	ranges := [2]cty.ValueRange{}
+	for i, v := range [2]cty.Value{left, right} {
+		if !v.IsKnown() && !v.Type().Equals(cty.Number) {
+			return cty.NilVal
+		}
+		n, err := convert.Convert(v, cty.Number)
+		if err != nil || !n.Range().DefinitelyNotNull() {
+			return cty.NilVal
+		}
+		ranges[i] = n.Range()
+	}
+	leftMin, _ := ranges[0].NumberLowerBound()
+	leftMax, _ := ranges[0].NumberUpperBound()
+	rightMin, _ := ranges[1].NumberLowerBound()
+	rightMax, _ := ranges[1].NumberUpperBound()
+	low, err := op.Impl.Call([]cty.Value{leftMin, rightMax})
+	high, otherErr := op.Impl.Call([]cty.Value{leftMax, rightMin})
+	if err == nil && otherErr == nil && low.IsKnown() && low.RawEquals(high) {
+		return low
+	}
+	return cty.NilVal
+}
+
+func (a *expressionReader) publicRepeatableValue(e hcl.Expression) cty.Value {
+	if !a.publicSources(e, a.scope, map[string]bool{}, collectionInput) || !a.repeatableInputs(e) {
+		return cty.NilVal
+	}
+	v := a.ordinaryValue(e)
+	if v.ContainsMarked() {
+		return cty.NilVal
+	}
+	return v
+}
+
+func (a *expressionReader) setPredicate(expr *hclsyntax.FunctionCallExpr, budget *int) cty.Value {
+	call := nativeCall(expr, "length")
+	if call == nil || len(call.Args) != 1 {
+		call = nativeCall(expr, "contains")
+		if call == nil || len(call.Args) != 2 {
+			return cty.NilVal
+		}
+	}
+	source := a.setSource(call.Args[0], budget)
+	if source.op == nil {
+		return cty.NilVal
+	}
+	var key cty.Value
+	if len(call.Args) == 2 {
+		key = a.publicRepeatableValue(call.Args[1])
+		// Supported host versions differ on whether contains accepts a null search value.
+		if key == cty.NilVal || !key.IsWhollyKnown() || key.IsNull() {
+			return cty.NilVal
+		}
+	}
+	members := a.predicateMembers(source, budget)
+	if members == nil {
+		return cty.NilVal
+	}
+	if key == cty.NilVal {
+		return members.length()
+	}
+	// contains compares elements as stored, without converting the search value.
+	if key.Type() != cty.String {
+		return cty.False
+	}
+	term, possible := members[filterKey{str: key.AsString()}]
+	if !possible {
+		return cty.False
+	}
+	if term.source != nil {
+		return cty.True
+	}
+	return cty.NilVal
+}
+
+func (a *expressionReader) predicateMembers(source setSource, budget *int) stringMembers {
+	// A comprehension may test many needles against the same module set.
+	// Only module-scoped proofs are independent of the current iterator.
+	if source.scope == nil {
+		if m := a.predicateSets[source.op]; m != nil {
+			return m.afterSort(source.requiresNonNull)
+		}
+	}
+	outer := a.scope
+	a.scope = source.scope
+	defer func() { a.scope = outer }()
+	if a.publicRepeatableValue(source.op) == cty.NilVal {
+		return nil
+	}
+	members := a.setOperationMembers(source.op, jsonValue, budget)
+	if source.scope == nil && members != nil && a.err == nil {
+		if a.predicateSets == nil {
+			a.predicateSets = map[*hclsyntax.FunctionCallExpr]stringMembers{}
+		}
+		a.predicateSets[source.op] = members
+	}
+	return members.afterSort(source.requiresNonNull)
+}
+
+func (m stringMembers) length() cty.Value {
+	required := int64(0)
+	for _, term := range m {
+		if term.source != nil {
+			required++
+		}
+	}
+	return cty.UnknownVal(cty.Number).Refine().NotNull().
+		NumberRangeInclusive(cty.NumberIntVal(required), cty.NumberIntVal(int64(len(m)))).NewValue()
+}

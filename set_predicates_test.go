@@ -1,0 +1,109 @@
+//go:build integration
+
+package main
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func testFiniteSetPredicates(t *testing.T) {
+	root := fixture(t)
+	path := filepath.Join(root, "main.tf")
+	base := replaceOnce(t, readFile(t, path), `type        = "RichText"`, `type        = "Symbol"`) + `
+variable "pick" {
+  type=bool
+  nullable=false
+}
+locals {
+  ids=setunion(toset(["SITE"]),toset(var.pick ? ["HELP"] : []))
+  size=core::length(local.ids)
+  enough=local.size >= 1
+  converted=setunion(["SITE", 1],toset(var.pick ? ["HELP"] : []))
+  marked=setunion(["SITE"], var.pick ? [sensitive("HELP")] : [])
+  once=uuid()
+  bad=jsonencode({size={min=8,max=2}})
+  good=jsonencode({size={min=1,max=2}})
+}
+`
+	for _, tc := range []struct {
+		name, guard string
+		warn        bool
+	}{
+		{"required", `contains(local.ids,"SITE")`, true},
+		{"nonempty", `length(local.ids)>0`, true},
+		{"excluded", `!core::contains(local.ids,"GONE")`, true},
+		{"local length alias", `local.enough`, true},
+		{"inclusive upper bound", `2 >= local.size`, true},
+		{"strict endpoint false", `!(local.size < 1)`, true},
+		{"touching endpoint ambiguous", `local.size >= 2`, false},
+		{"inclusive converted numeric threshold", `local.size >= "1"`, true},
+		{"upper bound and negation", `!(3 <= local.size)`, true},
+		{"disjoint cardinalities", `local.size != 3`, true},
+		{"exact cardinality", `length(setsubtract(local.ids,["HELP"])) == 1`, true},
+		{"converted list and set", `contains(toset(sort(tolist(local.ids))),"SITE")`, true},
+		{"disjoint sets", `length(setintersection(toset(sort(tolist(local.ids))),["GONE"])) == 0`, true},
+		{"conjunction", `contains(local.ids,"SITE") && !contains(local.ids,"GONE")`, true},
+		{"converted operand", `contains(local.converted,"1")`, true},
+		{"different search type", `!contains(local.converted,1)`, true},
+		{"null set member contributes to length", `length(setunion(local.ids,[tostring(null)])) >= 2`, true},
+		{"null search delegated to the host", `try(contains(setunion(local.ids,[tostring(null)]),tonumber(null)),false)`, false},
+		{"nullable member could fail sort", `length(sort(setunion(local.ids,var.pick ? [tostring(null)] : []))) > 0`, false},
+		{"possible mark promotion", `contains(local.marked,"SITE")`, false},
+		{"explicit public search value", `contains(local.ids,nonsensitive(sensitive("SITE")))`, true},
+		{"marked search value", `contains(local.ids,sensitive("SITE"))`, false},
+		{"caught protected threshold", `local.size > (can(tonumber(var.secret)) ? 0 : 0)`, false},
+		{"volatile subtraction", `contains(setsubtract(setunion([local.once],local.ids),[local.once]),local.once)`, false},
+		{"conversion can fail", `try(length(setunion(toset(concat([true],var.pick ? [1] : [])),["SITE"])),0) > 0`, false},
+		{"unknown search", `contains(local.ids,var.key)`, false},
+		{"one valid arm", `local.size == 1`, false},
+		{"optional", `contains(local.ids,"HELP")`, false},
+		{"optional cardinality", `length(local.ids)>1`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := replaceOnce(t, base, "validations = local.rules", "validations = ["+tc.guard+" ? local.bad : local.good]")
+			writeFile(t, path, src)
+			command(t, root, 0, "terraform", "validate")
+			if tc.warn {
+				lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
+				writeFile(t, path, replaceOnce(t, src, "min=8,max=2", "min=1,max=2"))
+			}
+			lint(t, root)
+		})
+	}
+	t.Run("predicate in a comprehension filter", func(t *testing.T) {
+		src := replaceOnce(t, base, "validations = local.rules", `validations = [for id in ["SITE","HELP"] : local.bad if contains(local.ids,id)]`)
+		writeFile(t, path, src)
+		lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
+		writeFile(t, path, replaceOnce(t, src, "min=8,max=2", "min=1,max=2"))
+		lint(t, root)
+	})
+	t.Run("resource-scoped sets", func(t *testing.T) {
+		src := replaceOnce(t, base, "validations = local.rules", "validations = [local.good]")
+		src = replaceOnce(t, src, "  provider        = cms.editor", "  for_each = {a=\"OTHER\",b=\"SITE\"}\n  provider        = cms.editor")
+		src = replaceOnce(t, src, `[jsonencode({ regexp = { pattern = "^abc$", flags = "sumi" } })]`,
+			`[contains(setunion([each.value],var.pick ? ["HELP"] : []),"SITE") ? local.bad : local.good]`)
+		writeFile(t, path, src)
+		lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
+		writeFile(t, path, replaceOnce(t, src, `b="SITE"`, `b="OTHER"`))
+		lint(t, root)
+	})
+	t.Run("ephemeral search value", func(t *testing.T) {
+		src := replaceOnce(t, base, "validations = local.rules", `validations = [contains(local.ids,nonsensitive(var.temporary)) ? local.bad : local.good]`) + `
+variable "temporary" {
+  type=string
+  ephemeral=true
+}
+`
+		writeFile(t, path, src)
+		t.Setenv("TF_VAR_temporary", "SITE")
+		lint(t, root)
+	})
+	t.Run("exact length as an ordinary validation operand", func(t *testing.T) {
+		src := replaceOnce(t, base, "validations = local.rules", `validations = [jsonencode({size={min=length(setsubtract(local.ids,["HELP"])),max=0}})]`)
+		writeFile(t, path, src)
+		lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "0"})
+		writeFile(t, path, replaceOnce(t, src, `["HELP"])),max=0`, `["HELP"])),max=1`))
+		lint(t, root)
+	})
+}

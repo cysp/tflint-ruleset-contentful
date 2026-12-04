@@ -141,6 +141,7 @@ func (v *value) appendSequence(part value) {
 
 type expressionReader struct {
 	files             map[string]*hcl.File
+	predicateSets     map[*hclsyntax.FunctionCallExpr]stringMembers
 	sequences         map[sequenceProjection]value
 	objectSources     map[hcl.Expression]map[string]hcl.KeyValuePair
 	conversions       map[*hclsyntax.FunctionCallExpr]*collectionConversion
@@ -229,6 +230,21 @@ func (a *expressionReader) readValues(call *hclsyntax.FunctionCallExpr, p positi
 }
 
 func (a *expressionReader) evaluate(e hcl.Expression) cty.Value {
+	raw := a.ordinaryValue(e)
+	if ty := raw.Type(); raw.IsKnown() || raw.IsMarked() || a.err != nil || ty != cty.DynamicPseudoType && ty != cty.Number && ty != cty.Bool {
+		return raw
+	}
+	// Only a successful scalar refinement may supplement ordinary evaluation.
+	// Failed probes of an unused operand cannot introduce a diagnostic.
+	defer func() { a.err = nil }()
+	budget := maxFilterTerms
+	if v := a.setScalar(e, &budget); v != cty.NilVal && a.err == nil {
+		return v
+	}
+	return raw
+}
+
+func (a *expressionReader) ordinaryValue(e hcl.Expression) cty.Value {
 	// JSON syntax with a nil evaluation context treats templates as literal
 	// text. A non-nil empty context evaluates constant templates correctly.
 	if v, d := e.Value(&hcl.EvalContext{}); !d.HasErrors() {
