@@ -17,8 +17,8 @@ func (a *expressionReader) publicExpression(e hcl.Expression, scope iterationSco
 	return a.publicSources(e, scope, locals, false)
 }
 
-// file reads plain text and propagates its path's marks. Only sort's
-// input check uses that guarantee. A template can introduce its own marks.
+// file reads plain text and propagates its path's marks. Collection
+// operations can use that guarantee. A template can introduce its own marks.
 func (a *expressionReader) publicSources(e hcl.Expression, scope iterationScope, locals map[string]bool, allowFile bool) bool {
 	node, native := e.(hclsyntax.Node)
 	if !native {
