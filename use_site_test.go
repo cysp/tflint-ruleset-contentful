@@ -96,6 +96,7 @@ func checkUseSiteFindings(t *testing.T, root, file, source string, want map[stri
 }
 
 func testBoundAndSourceUseSites(t *testing.T) {
+	t.Run("selected instance endpoint", testSelectedInstanceEndpoint)
 	root := fixture(t)
 	path := filepath.Join(root, "main.tf")
 	source := replaceOnce(t, readFile(t, path), "validations = local.rules", `validations = [
@@ -142,6 +143,49 @@ locals {
 	corrected = replaceOnce(t, corrected, "source = local.entry.source", `source = "crn:contentful:::content:spaces/another"`)
 	writeFile(t, path, corrected)
 	lint(t, root)
+}
+
+func testSelectedInstanceEndpoint(t *testing.T) {
+	root := fixture(t)
+	path := filepath.Join(root, "override.tf")
+	const source = `resource "contentful_content_type" "article" {
+  for_each = { article = { min = 80, max = 8 } } # shared bounds
+  fields = [{
+    id="title", name="Title", type="Symbol", required=true, localized=false
+    validations = [
+      jsonencode({size=each.value}),
+      jsonencode({size=each.value}),
+      jsonencode(
+        var.mark == "bold"
+        ? {size={min=9,max=each.value.max}}  # bold
+        : {size={min=12,max=each.value.max}} # italic
+      )
+    ]
+  }]
+}`
+	writeFile(t, path, source)
+	command(t, root, 0, "terraform", "validate")
+	const issue = "size.max must be at least min"
+	shared := useSiteFinding{issue, "8"}
+	selected := useSiteFinding{issue + " (source override.tf:2:44)", "each.value.max"}
+	for _, tc := range []struct{ mark, minimum string }{{"bold", "min=9"}, {"italic", "min=12"}} {
+		t.Run(tc.mark, func(t *testing.T) {
+			t.Setenv("TF_VAR_mark", tc.mark)
+			writeFile(t, path, source)
+			checkUseSiteFindings(t, root, "override.tf", source, map[string]useSiteFinding{
+				"shared bounds": shared, tc.mark: selected,
+			})
+			fixed := replaceOnce(t, source, tc.minimum, "min=1")
+			writeFile(t, path, fixed)
+			checkUseSiteFindings(t, root, "override.tf", fixed, map[string]useSiteFinding{"shared bounds": shared})
+			// Preserve the column of the producer while repairing the shared bounds.
+			fixedShared := replaceOnce(t, source, "min = 80", "min =  8")
+			writeFile(t, path, fixedShared)
+			checkUseSiteFindings(t, root, "override.tf", fixedShared, map[string]useSiteFinding{tc.mark: selected})
+			writeFile(t, path, replaceOnce(t, fixed, "min = 80", "min = 8"))
+			lint(t, root)
+		})
+	}
 }
 
 func testModuleValidationLists(t *testing.T) {
