@@ -209,11 +209,11 @@ func (a *expressionReader) appendFlattened(out *value, expr hcl.Expression, p po
 	switch {
 	case typ.IsTupleType():
 		if slices.ContainsFunc(typ.TupleElementTypes(), mayBeSequence) {
-			return false
+			return a.appendStoredLeaves(out, expr, raw, nil, p.element())
 		}
 	case typ.IsListType(), typ.IsSetType():
 		if mayBeSequence(typ.ElementType()) {
-			return false
+			return a.appendStoredLeaves(out, expr, raw, nil, p.element())
 		}
 	default:
 		return false
@@ -227,6 +227,37 @@ func (a *expressionReader) appendFlattened(out *value, expr hcl.Expression, p po
 	} else {
 		out.addGap(len(out.elements))
 	}
+	return true
+}
+
+// A stored sequence has no inline list syntax. Its ordered host slots locate
+// the supplying expression even when an encoded leaf is only partially known.
+func (a *expressionReader) appendStoredLeaves(out *value, expr hcl.Expression, actual cty.Value, path []sourceStep, leaf position) bool {
+	if !actual.IsNull() && mayBeSequence(actual.Type()) {
+		if actual.IsMarked() || !actual.IsKnown() || !actual.Type().IsTupleType() && !actual.Type().IsListType() {
+			return false
+		}
+		for it := actual.ElementIterator(); it.Next(); {
+			key, child := it.Element()
+			if !a.appendStoredLeaves(out, expr, child, append(path, sourceStep{index: key}), leaf) {
+				return false
+			}
+		}
+		return true
+	}
+	at := origin{Range: expr.Range()}
+	for _, step := range path {
+		key, _ := objectKey(step.index)
+		at = at.child(key)
+	}
+	child := fromValue(actual, at, leaf)
+	if !actual.IsMarked() && !actual.IsWhollyKnown() {
+		if traced, ok := a.readSource(expr, leaf, path, a.scope, func() cty.Value { return actual }); ok {
+			child = supplementValue(actual, child, traced)
+		}
+	}
+	child.use = &at
+	out.elements = append(out.elements, child)
 	return true
 }
 
