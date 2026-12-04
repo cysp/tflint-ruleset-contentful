@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.9](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.8...v0.2.9) (2026-12-04)
+
+
+### Bug fixes
+
+* honor the observed arm of a scoped conditional ([31815e9](https://github.com/cysp/tflint-ruleset-contentful/commit/31815e9c3c87bf9b532194c5d42bd895c6c034fe))
+
 ## [0.2.8](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.7...v0.2.8) (2026-12-04)
 
 
