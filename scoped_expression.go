@@ -290,6 +290,9 @@ func (a *expressionReader) readReference(e hcl.Expression, p position, keys []so
 		return traced, ok
 	}
 	if call, ok := e.(*hclsyntax.FunctionCallExpr); ok {
+		if release := nativeCall(call, "nonsensitive"); release != nil && len(release.Args) == 1 {
+			return a.readSensitivityRoundTrip(release.Args[0], p, keys, bound)
+		}
 		if zip := nativeCall(call, "zipmap"); zip != nil {
 			return a.readZipmap(call, zip, p, keys, bound)
 		}
