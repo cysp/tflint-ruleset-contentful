@@ -39,7 +39,7 @@ type filterInput struct {
 // Both filters promote marks on any input element to the entire result.
 // Inspect every possible segment for marks before retaining a mandatory term.
 func (a *expressionReader) readFilteredSequence(call *hclsyntax.FunctionCallExpr, name string, p position) (value, bool) {
-	if !a.publicExpression(call.Args[0], map[string]bool{}) {
+	if !a.publicExpression(call.Args[0], a.scope, map[string]bool{}) {
 		return value{}, false
 	}
 	prior := a.err

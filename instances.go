@@ -22,6 +22,7 @@ type binding struct {
 	val          cty.Value
 	outer        iterationScope
 	resourceEach bool
+	publicSource func() bool
 	source       hcl.Expression
 	step         sourceStep
 }
@@ -53,9 +54,10 @@ func (a *expressionReader) instances(attrs hclext.Attributes, fields, space *hcl
 		visit := func(scope iterationScope, i int) bool { return yield(resourceInstance{scope, i}) && dependent }
 		if meta := attrs["count"]; meta != nil {
 			if n, ok := instanceCount(a.moduleValue(meta.Expr)); ok {
+				public := a.publicRepetition(meta.Expr)
 				for i := range n {
 					index := cty.NumberIntVal(int64(i))
-					if !visit(iterationScope{"count": {val: cty.ObjectVal(map[string]cty.Value{"index": index})}}, i) {
+					if !visit(iterationScope{"count": {val: cty.ObjectVal(map[string]cty.Value{"index": index}), publicSource: public}}, i) {
 						break
 					}
 				}
@@ -64,12 +66,13 @@ func (a *expressionReader) instances(attrs hclext.Attributes, fields, space *hcl
 		} else if meta := attrs["for_each"]; meta != nil {
 			v := a.moduleValue(meta.Expr)
 			if knownInstanceKeys(v) {
+				public := a.publicRepetition(meta.Expr)
 				i := 0
 				for it := v.ElementIterator(); it.Next(); {
 					k, elem := it.Element()
 					each := binding{
 						val:    cty.ObjectVal(map[string]cty.Value{"key": k, "value": elem}),
-						source: meta.Expr, step: sourceStep{index: k, selectKey: v.Type().IsSetType()}, resourceEach: true,
+						source: meta.Expr, step: sourceStep{index: k, selectKey: v.Type().IsSetType()}, resourceEach: true, publicSource: public,
 					}
 					if !visit(iterationScope{"each": each}, i) {
 						break
@@ -82,6 +85,12 @@ func (a *expressionReader) instances(attrs hclext.Attributes, fields, space *hcl
 		// Unknown repetition still permits inspection of the authored body.
 		yield(resourceInstance{index: -1})
 	}
+}
+
+// The repetition expression belongs to module scope. Its input provenance is
+// shared by every instance, including when a conversion has removed a mark.
+func (a *expressionReader) publicRepetition(expr hcl.Expression) func() bool {
+	return sync.OnceValue(func() bool { return a.publicExpression(expr, nil, map[string]bool{}) })
 }
 
 func instanceCount(v cty.Value) (int, bool) {
