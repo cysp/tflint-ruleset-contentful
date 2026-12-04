@@ -12,6 +12,7 @@ import (
 
 func testSequenceOperations(t *testing.T) {
 	t.Run("protection of filtered inputs", testFilteredInputProtection)
+	t.Run("sorted marks", testSortedMarks)
 	const rules = `[jsonencode({ regexp = { pattern = "^abc$", flags = "sumi" } })]`
 	const defs = `
 variable "pick" { type = bool }
@@ -333,4 +334,83 @@ locals {
 			})
 		}
 	})
+}
+
+func testSortedMarks(t *testing.T) {
+	const pick = "\nvariable \"pick\" { type = bool }\n"
+	const typo = `"itlaic"`
+	const issue = `unknown enabledMarks value "itlaic"; did you mean "italic"?`
+	const original = "validations = local.rules"
+	const sorted = `sort(concat(var.pick ? ["bold"] : [], ["itlaic"]))`
+	root := fixture(t)
+	path := filepath.Join(root, "main.tf")
+	base := readFile(t, path) + pick
+	withMarks := func(expression string) string {
+		t.Helper()
+		src := replaceOnce(t, base, original, "validations = [jsonencode({enabledMarks="+expression+"})]")
+		writeFile(t, path, src)
+		return src
+	}
+
+	t.Run("required member", func(t *testing.T) {
+		src := withMarks(sorted)
+		command(t, root, 0, "terraform", "validate")
+		lintSpans(t, root, "main.tf", src, map[string]string{issue: typo})
+		for _, pick := range []string{"false", "true"} {
+			t.Run(pick, func(t *testing.T) {
+				t.Setenv("TF_VAR_pick", pick)
+				lint(t, root, issue)
+			})
+		}
+		withMarks(replaceOnce(t, sorted, typo, `"italic"`))
+		lint(t, root)
+	})
+	t.Run("positions", func(t *testing.T) {
+		// The optional "bold" moves from the end to the start when present.
+		const reordered = `sort(concat(["itlaic"], var.pick ? ["bold"] : []))`
+		withMarks("[" + reordered + "[0]]")
+		lint(t, root)
+		src := withMarks("[element(" + reordered + ", -1)]")
+		lintSpans(t, root, "main.tf", src, map[string]string{issue: typo})
+		withMarks("[element(" + replaceOnce(t, reordered, typo, `"italic"`) + ", -1)]")
+		lint(t, root)
+	})
+	t.Run("unknown public list preserves a separate mark", func(t *testing.T) {
+		src := withMarks(`concat(sort(var.unknown_marks), ["itlaic"])`) + "\nvariable \"unknown_marks\" {\n  type = list(string)\n}\n"
+		writeFile(t, path, src)
+		lintSpans(t, root, "main.tf", src, map[string]string{issue: typo})
+		writeFile(t, path, replaceOnce(t, src, typo, `"italic"`))
+		lint(t, root)
+		writeFile(t, path, replaceOnce(t, src, "type = list(string)", "type = list(string)\n  sensitive = true"))
+		lint(t, root)
+	})
+	t.Run("retains empty string", func(t *testing.T) {
+		src := withMarks(replaceOnce(t, sorted, typo, `""`))
+		lintSpans(t, root, "main.tf", src, map[string]string{`unknown enabledMarks value ""`: `""`})
+		withMarks(replaceOnce(t, sorted, typo, `"italic"`))
+		lint(t, root)
+	})
+	t.Run("converted and repeated", func(t *testing.T) {
+		const sequence = `sort(concat(var.pick ? ["bold"] : [], [true,"true"]))`
+		src := withMarks(sequence)
+		issues := lint(t, root, `unknown enabledMarks value "true"`, `unknown enabledMarks value "true"`)
+		checkSpan(t, issues[0].Range, "main.tf", src, "true")
+		checkSpan(t, issues[1].Range, "main.tf", src, `"true"`)
+		withMarks(replaceOnce(t, sequence, `[true,"true"]`, `["bold","true"]`))
+		lint(t, root, `unknown enabledMarks value "true"`)
+		withMarks(replaceOnce(t, sequence, `[true,"true"]`, `["bold","bold"]`))
+		lint(t, root)
+	})
+	for _, tc := range []struct{ name, input string }{
+		{"optional typo", `var.pick ? ["itlaic"] : []`},
+		{"possible null", `concat(var.pick ? [null] : [], ["itlaic"])`},
+		{"possible non-string conversion error", `concat(var.pick ? [{k="v"}] : [], ["itlaic"])`},
+		{"protected guard", `concat(sensitive(var.pick) ? ["bold"] : [], ["itlaic"])`},
+		{"possible protected member", `concat(var.pick ? [sensitive("bold")] : [], ["itlaic"])`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withMarks("sort(" + tc.input + ")")
+			lint(t, root)
+		})
+	}
 }

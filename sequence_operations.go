@@ -23,9 +23,9 @@ func (a *expressionReader) readSequenceOperation(call *hclsyntax.FunctionCallExp
 	}
 	arg := call.Args[0]
 	result := value{kind: "array", at: origin{Range: call.Range()}}
-	// compact and distinct promote marks from any member to the whole list.
+	// compact, distinct and sort promote marks from any member to the whole list.
 	// An optional member can carry a mark that the unknown host value has lost.
-	if name == "compact" || name == "distinct" {
+	if name == "compact" || name == "distinct" || name == "sort" {
 		if projected, ok := a.readFilteredSequence(call, name, p); ok {
 			return projected, true
 		}

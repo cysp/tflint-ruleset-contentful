@@ -93,7 +93,7 @@ type sequenceProjection struct {
 
 func sequenceConstructor(expr *hclsyntax.FunctionCallExpr) bool {
 	switch strings.TrimPrefix(expr.Name, "core::") {
-	case "concat", "slice", "reverse", "flatten", "compact", "distinct", "tolist", "toset", "values":
+	case "concat", "slice", "reverse", "flatten", "compact", "distinct", "sort", "tolist", "toset", "values":
 		return true
 	default:
 		return false
