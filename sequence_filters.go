@@ -29,6 +29,8 @@ type filterTerm struct {
 	local  string // a direct local reference shared by possible first occurrences
 }
 
+const maxFilterTerms = 16 * 1024
+
 type filterInput struct {
 	remaining      int
 	terms          []filterTerm
@@ -52,7 +54,12 @@ func (a *expressionReader) readFilteredSequence(call *hclsyntax.FunctionCallExpr
 	prior := a.err
 	a.err = nil
 	defer func() { a.err = prior }()
-	input := filterInput{remaining: 16 * 1024, allStrings: true, sort: name == "sort"}
+	if name == "compact" {
+		if result, ok := a.compactFixedMembers(call, p); ok {
+			return result, true
+		}
+	}
+	input := filterInput{remaining: maxFilterTerms, allStrings: true, sort: name == "sort"}
 	if !a.collectFilterInput(call.Args[0], p, &input) || a.err != nil {
 		// A public list with unknown contents leaves sort's result unknown.
 		// Other operands of an enclosing concat can still be inspected.
@@ -100,6 +107,42 @@ func (a *expressionReader) readFilteredSequence(call *hclsyntax.FunctionCallExpr
 		result.addGap(len(result.elements))
 	}
 	return result, true
+}
+
+// Compact removes only null and empty strings after conversion to list(string).
+// A known position can hold an unknown string whose prefix proves it survives.
+func (a *expressionReader) compactFixedMembers(call *hclsyntax.FunctionCallExpr, p position) (value, bool) {
+	arg := call.Args[0]
+	raw := a.evaluate(arg)
+	if !raw.IsKnown() || raw.IsNull() || raw.ContainsMarked() || raw.IsWhollyKnown() ||
+		!raw.Type().IsListType() && !raw.Type().IsTupleType() || raw.LengthInt() > maxFilterTerms {
+		return value{}, false
+	}
+	input := a.read(arg, p)
+	if !input.hasFixedPositions() || len(input.elements) != raw.LengthInt() {
+		return value{}, false
+	}
+	result := value{kind: "array", at: origin{Range: call.Range()}}
+	for i, v := range raw.AsValueSlice() {
+		// A dynamic value might resolve to a type that compact cannot convert.
+		if v.Type() == cty.DynamicPseudoType && !v.IsNull() {
+			return value{}, false
+		}
+		converted, err := convert.Convert(v, cty.String)
+		source := input.placedElement(i)
+		if err != nil || source.marked {
+			return value{}, false
+		}
+		if converted.IsNull() || converted.IsKnown() && converted.AsString() == "" {
+			continue
+		}
+		if !converted.IsKnown() && (!converted.Range().DefinitelyNotNull() || converted.Range().StringPrefix() == "") {
+			result.addGap(len(result.elements))
+			continue
+		}
+		result.elements = append(result.elements, filterSource(v, converted, source, p.element()))
+	}
+	return result, a.err == nil
 }
 
 func (a *expressionReader) collectFilterInput(e hcl.Expression, p position, input *filterInput) bool {
@@ -263,16 +306,23 @@ func (a *expressionReader) appendFilterTerms(in *filterInput, e hcl.Expression, 
 			if source.marked {
 				return false
 			}
-			if !v.Type().Equals(cty.String) {
-				updated := fromValue(converted, source.at, p)
-				updated.use = source.use
-				source = updated
-			}
+			source = filterSource(v, converted, source, p)
 			t.source = &source
 		}
 		in.terms = append(in.terms, t)
 	}
 	return true
+}
+
+// String conversions preserve source locations. Only unchanged strings can
+// carry an authored projection of the value itself.
+func filterSource(original, converted cty.Value, source value, p position) value {
+	if original.Type() == cty.String {
+		return source
+	}
+	updated := fromValue(converted, source.at, p)
+	updated.use = source.use
+	return updated
 }
 
 type occurrence struct {
