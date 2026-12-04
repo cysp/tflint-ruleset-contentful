@@ -37,12 +37,14 @@ func (a *expressionReader) rowsMatch(e *hclsyntax.ForExpr, rows *forRows, match 
 	outer, prior := a.scope, a.err
 	defer func() { a.scope, a.err = outer, prior }()
 	a.err = nil
-	for _, candidates := range [][]iterationScope{rows.required, rows.optional} {
-		for _, row := range candidates {
-			a.scope = row
-			if !match(a.evaluate(e.ValExpr)) || a.err != nil {
-				return false
-			}
+	candidates := rows.required
+	if rows.firstGap != nil {
+		candidates = rows.possible
+	}
+	for _, row := range candidates {
+		a.scope = row
+		if !match(a.evaluate(e.ValExpr)) || a.err != nil {
+			return false
 		}
 	}
 	return true
@@ -118,5 +120,8 @@ func (a *expressionReader) appendGroupedValues(out *value, expr hcl.Expression, 
 		group := projection.groups[key]
 		out.appendSequence(a.readRows(f, group, p, nil, projection.host.child(cty.StringVal(key))))
 	}
+	// A context error belongs to this use of the flattened sequence. Its
+	// elements retain their original sources for intrinsic validation errors.
+	out.use = &out.at
 	return true
 }

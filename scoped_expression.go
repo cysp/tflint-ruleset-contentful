@@ -609,7 +609,7 @@ func (a *expressionReader) selectedBranch(e *hclsyntax.ConditionalExpr, bound bo
 type forRows struct {
 	sequenceShape
 	required []iterationScope
-	optional []iterationScope
+	possible []iterationScope // in source order, populated only when some rows are optional
 }
 type forProjection struct {
 	forRows
@@ -678,9 +678,15 @@ func (a *expressionReader) projectFor(e *hclsyntax.ForExpr) *forProjection {
 			rows = result.groups[key]
 		}
 		if optional {
+			if rows.firstGap == nil {
+				rows.possible = slices.Clone(rows.required)
+			}
 			rows.addGap(len(rows.required))
-			rows.optional = append(rows.optional, scope)
-		} else {
+		}
+		if rows.firstGap != nil {
+			rows.possible = append(rows.possible, scope)
+		}
+		if !optional {
 			rows.required = append(rows.required, scope)
 		}
 	}
@@ -744,13 +750,50 @@ func (a *expressionReader) readFor(e *hclsyntax.ForExpr, p position, bound bound
 func (a *expressionReader) readRows(e *hclsyntax.ForExpr, rows *forRows, p position, path []sourceStep, bound boundValue) value {
 	result := value{kind: "array", at: origin{Range: e.Range()}, sequenceShape: rows.sequenceShape}
 	result.tuple = true
-	for i, scope := range rows.required {
+	selected := rows.required
+	var host cty.Value
+	if rows.firstGap != nil && bound != nil {
+		host = bound()
+		if host != cty.NilVal && host.IsMarked() {
+			return fromValue(host, result.at, p)
+		}
+		if host != cty.NilVal && host.IsKnown() && !host.IsNull() && (host.Type().IsListType() || host.Type().IsTupleType()) {
+			// At either extreme the observed length identifies every included
+			// source row, even if the rows' values are only partially known.
+			switch n := host.LengthInt(); {
+			case n < len(rows.required) || n > len(rows.possible):
+				return fromValue(host, result.at, p)
+			case n == len(rows.possible):
+				selected = rows.possible
+				result.firstGap = nil
+			case n == len(rows.required):
+				result.firstGap = nil
+			}
+		} else {
+			host = cty.NilVal
+		}
+	}
+	for i, scope := range selected {
 		var source boundValue
-		if rows.fixedIndex(i) {
-			source = bound.child(cty.NumberIntVal(int64(i)))
+		if result.fixedIndex(i) {
+			index := cty.NumberIntVal(int64(i))
+			source = bound.child(index)
+			// A protected encoded string remains opaque when its surrounding
+			// tuple reveals that the filtered row was included.
+			if host != cty.NilVal {
+				if actual := host.Index(index); actual.IsMarked() {
+					result.elements = append(result.elements, fromValue(actual, result.at, p.element()))
+					continue
+				}
+			}
 		}
 		child, _ := a.readSource(e.ValExpr, p.element(), path, scope, source)
 		result.elements = append(result.elements, child)
+	}
+	if host != cty.NilVal && result.firstGap != nil {
+		// Intermediate lengths can leave the supplying row ambiguous. Keep
+		// the host's known slots and trace only positions that still align.
+		return supplementSequence(host, result, p)
 	}
 	return result
 }
