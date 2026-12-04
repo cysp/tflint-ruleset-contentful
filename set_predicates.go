@@ -124,7 +124,7 @@ func (a *expressionReader) setPredicate(expr *hclsyntax.FunctionCallExpr, budget
 			return cty.NilVal
 		}
 	}
-	members := a.predicateMembers(source, budget)
+	members := a.publicSetMembers(source, budget)
 	if members == nil {
 		return cty.NilVal
 	}
@@ -145,11 +145,11 @@ func (a *expressionReader) setPredicate(expr *hclsyntax.FunctionCallExpr, budget
 	return cty.NilVal
 }
 
-func (a *expressionReader) predicateMembers(source setSource, budget *int) stringMembers {
-	// A comprehension may test many needles against the same module set.
+func (a *expressionReader) publicSetMembers(source setSource, budget *int) stringMembers {
+	// Predicates and iteration can reuse the same proof for a module set.
 	// Only module-scoped proofs are independent of the current iterator.
 	if source.scope == nil {
-		if m := a.predicateSets[source.op]; m != nil {
+		if m := a.moduleSetMembers[source.op]; m != nil {
 			return m.afterSort(source.requiresNonNull)
 		}
 	}
@@ -161,10 +161,10 @@ func (a *expressionReader) predicateMembers(source setSource, budget *int) strin
 	}
 	members := a.setOperationMembers(source.op, jsonValue, budget)
 	if source.scope == nil && members != nil && a.err == nil {
-		if a.predicateSets == nil {
-			a.predicateSets = map[*hclsyntax.FunctionCallExpr]stringMembers{}
+		if a.moduleSetMembers == nil {
+			a.moduleSetMembers = map[*hclsyntax.FunctionCallExpr]stringMembers{}
 		}
-		a.predicateSets[source.op] = members
+		a.moduleSetMembers[source.op] = members
 	}
 	return members.afterSort(source.requiresNonNull)
 }

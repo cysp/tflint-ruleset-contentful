@@ -24,6 +24,7 @@ func (k filterKey) value() cty.Value {
 }
 
 type filterTerm struct {
+	member cty.Value // the actual iterator value when the consumer does not convert to string
 	key    filterKey
 	source *value // nil when this occurrence is optional
 	local  string // a direct local reference shared by possible first occurrences
@@ -32,6 +33,7 @@ type filterTerm struct {
 const maxFilterTerms = 16 * 1024
 
 type filterInput struct {
+	preserveTypes      bool // keep element types for iteration through nested concatenations
 	remaining          int
 	terms              []filterTerm
 	nonprimitive       bool
@@ -219,12 +221,13 @@ func (a *expressionReader) collectFilterInput(e hcl.Expression, p position, inpu
 		return true
 	}
 	if call := nativeCall(e, "concat"); call != nil {
+		start := len(input.terms)
 		for _, arg := range call.Args {
 			if !a.collectFilterInput(arg, p, input) {
 				return false
 			}
 		}
-		return true
+		return !input.preserveTypes || a.convertIterationConcat(call, raw.Type(), input.terms[start:], &input.remaining)
 	}
 	if input.sort && raw.IsKnown() && (raw.Type().IsTupleType() || raw.Type().IsListType()) {
 		traced := a.read(e, p)
@@ -303,6 +306,9 @@ func (a *expressionReader) appendFilterTerms(in *filterInput, e hcl.Expression, 
 			continue
 		}
 		t := filterTerm{key: filterKey{null: converted.IsNull()}}
+		if in.preserveTypes {
+			t.member = v
+		}
 		if !shadowed && !diags.HasErrors() && len(exprs) == n {
 			if tr, d := hcl.AbsTraversalForExpr(exprs[i]); !d.HasErrors() && len(tr) == 2 && tr.RootName() == "local" {
 				if attr, ok := tr[1].(hcl.TraverseAttr); ok {

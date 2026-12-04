@@ -25,6 +25,7 @@ type binding struct {
 	outer        iterationScope
 	resourceEach bool
 	publicSource func(cty.Value, hcl.Traversal) bool
+	witness      *value // definite member without a known collection index
 	source       hcl.Expression
 	step         sourceStep
 }
@@ -32,6 +33,9 @@ type binding struct {
 // sourcePath translates a traversal of an iterator into a path in its collection.
 func (b binding) sourcePath(steps []sourceStep) ([]sourceStep, bool) {
 	step := b.step
+	if step.index == cty.NilVal { // A mandatory value can move after an optional member.
+		return nil, false
+	}
 	if b.resourceEach {
 		if len(steps) == 0 {
 			return nil, false
