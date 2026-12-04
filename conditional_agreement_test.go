@@ -139,6 +139,34 @@ locals { cap = can(tobool(var.probe)) ? 2 : 10 }
 			}
 		}
 	})
+	t.Run("instance inputs", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "override.tf")
+		writeFile(t, filepath.Join(root, "inputs.tf"), defs)
+		const choice = "var.pick ? {size={min=8,max=each.value}} : {size={min=9,max=each.value}}"
+		source := `resource "contentful_content_type" "article" {
+  for_each = {article=2}
+  fields = [{id="title",name="Title",type="Symbol",localized=false,required=true,validations=[jsonencode(` + choice + `)]}]
+}`
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		lintSpans(t, root, "override.tf", source, map[string]string{issue + ` (at "/size/max")`: choice})
+		writeFile(t, path, replaceOnce(t, source, "article=2", "article=12"))
+		lint(t, root)
+		writeFile(t, path, replaceOnce(t, source, "min=9", "min=1"))
+		lint(t, root)
+		byCount := strings.ReplaceAll(replaceOnce(t, source, "for_each = {article=2}", "count = 2"), "each.value", "count.index")
+		writeFile(t, path, byCount)
+		lint(t, root, issue)
+		writeFile(t, path, replaceOnce(t, byCount, "count = 2", "count = 0"))
+		lint(t, root)
+		for _, input := range []string{"true", "invalid"} {
+			t.Setenv("TF_VAR_probe", input)
+			writeFile(t, filepath.Join(root, "inputs.tf"), defs+"\nvariable \"probe\" {\n type=string\n sensitive=true\n}\n")
+			writeFile(t, path, replaceOnce(t, source, "article=2", "article=(can(tobool(var.probe)) ? 2 : 12)"))
+			lint(t, root)
+		}
+	})
 	t.Run("independent bounds", func(t *testing.T) {
 		root := fixture(t)
 		path := filepath.Join(root, "main.tf")

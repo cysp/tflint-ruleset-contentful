@@ -13,7 +13,7 @@ import (
 
 // A function such as can can return an unmarked result derived from protected
 // data. Speculation requires public sources as well as public evaluated values.
-func (a *expressionReader) publicExpression(e hcl.Expression, locals map[string]bool) bool {
+func (a *expressionReader) publicExpression(e hcl.Expression, scope iterationScope, locals map[string]bool) bool {
 	node, native := e.(hclsyntax.Node)
 	if !native {
 		return false
@@ -33,10 +33,13 @@ func (a *expressionReader) publicExpression(e hcl.Expression, locals map[string]
 		return false
 	}
 	for _, tr := range e.Variables() {
-		if len(tr) < 2 {
-			return false
+		if b, bound := scope[tr.RootName()]; bound {
+			if b.publicSource == nil || !b.publicSource() {
+				return false
+			}
+			continue
 		}
-		if _, shadowed := a.scope[tr.RootName()]; shadowed {
+		if len(tr) < 2 {
 			return false
 		}
 		attr, ok := tr[1].(hcl.TraverseAttr)
@@ -55,7 +58,7 @@ func (a *expressionReader) publicExpression(e hcl.Expression, locals map[string]
 					return false
 				}
 				locals[attr.Name] = false
-				locals[attr.Name] = a.publicExpression(expr, locals)
+				locals[attr.Name] = a.publicExpression(expr, nil, locals)
 			}
 			if !locals[attr.Name] {
 				return false
@@ -72,7 +75,7 @@ func (a *expressionReader) publicExpression(e hcl.Expression, locals map[string]
 func (a *expressionReader) conditionalArms(e *hclsyntax.ConditionalExpr) ([2]cty.Value, bool) {
 	var arms [2]cty.Value
 	condition, err := convert.Convert(a.evaluate(e.Condition), cty.Bool)
-	if err != nil || condition.IsMarked() || condition.IsKnown() || !a.publicExpression(e, map[string]bool{}) {
+	if err != nil || condition.IsMarked() || condition.IsKnown() || !a.publicExpression(e, a.scope, map[string]bool{}) {
 		return arms, false
 	}
 	previous := a.err
