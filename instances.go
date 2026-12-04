@@ -129,38 +129,73 @@ func (a *expressionReader) publicRepetition(expr hcl.Expression) func(cty.Value,
 }
 
 // Bindings shadow module namespaces, and their sources have their own scope.
-func (a *expressionReader) traversalSource(ref hcl.Traversal, scope iterationScope, tail []sourceStep) (hcl.Expression, iterationScope, []sourceStep) {
+func (a *expressionReader) traversalSource(ref hcl.Traversal, scope iterationScope, tail []sourceStep) (hcl.Expression, iterationScope, []sourceStep, bool) {
 	if b, bound := scope[ref.RootName()]; bound {
 		steps, ok := b.sourcePath(traversalKeys(ref[1:]))
 		if !ok {
-			return b.source, b.outer, nil
+			return b.source, b.outer, nil, false
 		}
-		return b.source, b.outer, slices.Concat(steps, tail)
+		return b.source, b.outer, slices.Concat(steps, tail), true
 	}
 	if len(ref) > 1 && ref.RootName() == "local" {
 		if attr, ok := ref[1].(hcl.TraverseAttr); ok {
-			return a.locals[attr.Name], nil, slices.Concat(traversalKeys(ref[2:]), tail)
+			return a.locals[attr.Name], nil, slices.Concat(traversalKeys(ref[2:]), tail), true
 		}
 	}
-	return nil, nil, nil
+	return nil, nil, nil, false
 }
 
 // Follow the same statically selected source for protection and repeatability.
 // At a dynamic or opaque selection, inspect every possible member of the
 // remaining expression. A local declaration always has module scope.
 func (a *expressionReader) referenceSource(ref hcl.Traversal, scope iterationScope, cache staticConstructors) (hcl.Expression, iterationScope) {
-	source, scope, steps := a.traversalSource(ref, scope, nil)
+	source, scope, steps, ok := a.traversalSource(ref, scope, nil)
+	if !ok {
+		return source, scope
+	}
+	source, scope, _ = a.staticSource(source, scope, steps, cache, selectedMember)
+	return source, scope
+}
+
+type sourceSelection uint8
+
+const (
+	selectedMember sourceSelection = iota
+	exactOrigin
+	releasedOrigin
+)
+
+// A conservative source proof may examine an entire unresolved expression.
+// Tracing a released value also requires that every selection was exact.
+func (a *expressionReader) staticSource(source hcl.Expression, scope iterationScope, steps []sourceStep, cache staticConstructors, kind sourceSelection) (hcl.Expression, iterationScope, bool) {
 	seen := map[hcl.Expression]bool{}
-	for source != nil && len(steps) > 0 {
+	found := kind != releasedOrigin
+	for source != nil && (kind != selectedMember || len(steps) > 0) {
 		node := unwrapExpression(source)
+		if kind == releasedOrigin {
+			if tr, ok := node.(*hclsyntax.RelativeTraversalExpr); ok {
+				source, steps = tr.Source, slices.Concat(traversalKeys(tr.Traversal), steps)
+				continue
+			}
+			// Indexing a wholly sensitive container propagates its mark to the
+			// selected value. Only a release outside that selection removes it.
+			if held := nativeCall(node, "sensitive"); held != nil && len(held.Args) == 1 {
+				found = true
+				source = held.Args[0]
+				continue
+			}
+		}
 		if tr, diags := hcl.AbsTraversalForExpr(node); !diags.HasErrors() {
-			alias, outer, path := a.traversalSource(tr, scope, steps)
-			if alias == nil || seen[node] {
-				return source, scope
+			alias, outer, path, exact := a.traversalSource(tr, scope, steps)
+			if alias == nil || !exact || seen[node] {
+				return source, scope, found && len(steps) == 0 && alias == nil
 			}
 			seen[node] = true
 			source, scope, steps = alias, outer, path
 			continue
+		}
+		if len(steps) == 0 {
+			break
 		}
 		step := steps[0]
 		steps = steps[1:]
@@ -168,11 +203,11 @@ func (a *expressionReader) referenceSource(ref hcl.Traversal, scope iterationSco
 		case *hclsyntax.ObjectConsExpr:
 			name, ok := objectKey(step.index)
 			if !ok {
-				return source, scope
+				return source, scope, false
 			}
 			member, ok := a.staticMembers(n, cache)[name]
 			if !ok {
-				return source, scope
+				return source, scope, false
 			}
 			if step.selectKey {
 				source = member.KeyExpr
@@ -182,17 +217,17 @@ func (a *expressionReader) referenceSource(ref hcl.Traversal, scope iterationSco
 		case *hclsyntax.TupleConsExpr:
 			i, ok := sequenceIndex(step.index, len(n.Exprs))
 			if !ok {
-				return source, scope
+				return source, scope, false
 			}
 			if step.selectKey {
-				return &hclsyntax.LiteralValueExpr{Val: step.index, SrcRange: n.Range()}, scope
+				return &hclsyntax.LiteralValueExpr{Val: step.index, SrcRange: n.Range()}, scope, found && len(steps) == 0
 			}
 			source = n.Exprs[i]
 		default:
-			return source, scope
+			return source, scope, false
 		}
 	}
-	return source, scope
+	return source, scope, found && source != nil
 }
 
 // Literal keys establish each value's provenance independently of its siblings.
