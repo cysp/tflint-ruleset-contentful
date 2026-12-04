@@ -298,6 +298,7 @@ resource "contentful_content_type" "other" {
 	t.Run("duplicate members", testDuplicateMembers)
 
 	t.Run("sensitive object keys", testSensitiveObjectKeys)
+	t.Run("protected decisions", testProtectedDecisions)
 
 	t.Run("static local selection", func(t *testing.T) {
 		root := fixture(t)

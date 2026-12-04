@@ -45,7 +45,7 @@ func (a *expressionReader) publicExpression(e hcl.Expression, locals map[string]
 		}
 		switch tr.RootName() {
 		case "var":
-			if !a.publicRootVars[attr.Name] {
+			if a.rootVars[attr.Name] != publicInput {
 				return false
 			}
 		case "local":

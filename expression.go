@@ -140,20 +140,23 @@ func (v *value) appendSequence(part value) {
 }
 
 type expressionReader struct {
-	sequences      map[sequenceProjection]value
-	objectSources  map[hcl.Expression]map[string]hcl.KeyValuePair
-	conversions    map[*hclsyntax.FunctionCallExpr]*collectionConversion
-	projections    map[*hclsyntax.ForExpr]*forProjection
-	runner         tflint.Runner
-	childModule    bool
-	publicRootVars map[string]bool
-	scope          iterationScope
-	funcs          map[string]function.Function
-	root           string
-	moduleValues   map[hcl.Range]cty.Value
-	locals         map[string]hcl.Expression
-	visiting       map[string]bool
-	err            error
+	files             map[string]*hcl.File
+	sequences         map[sequenceProjection]value
+	objectSources     map[hcl.Expression]map[string]hcl.KeyValuePair
+	conversions       map[*hclsyntax.FunctionCallExpr]*collectionConversion
+	projections       map[*hclsyntax.ForExpr]*forProjection
+	runner            tflint.Runner
+	childModule       bool
+	rootVars          map[string]inputProtection
+	scope             iterationScope
+	funcs             map[string]function.Function
+	root              string
+	moduleValues      map[hcl.Range]cty.Value
+	decisions         map[hcl.Range]bool
+	protectedOperands map[protectedOperandKey]cty.Value
+	locals            map[string]hcl.Expression
+	visiting          map[string]bool
+	err               error
 }
 
 type position interface {
@@ -215,7 +218,7 @@ func (a *expressionReader) evaluate(e hcl.Expression) cty.Value {
 	return a.moduleValue(e)
 }
 
-func (a *expressionReader) moduleValue(e hcl.Expression) cty.Value {
+func (a *expressionReader) hostValue(e hcl.Expression) cty.Value {
 	if v, ok := a.moduleValues[e.Range()]; ok {
 		return v
 	}
@@ -338,25 +341,35 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 const decodedTemplateFile = "<decoded Terraform JSON template>"
 
 func (a *expressionReader) readJSONTemplate(e hcl.Expression, p position, bound boundValue) (value, bool) {
-	raw := literalString(e)
-	if !strings.HasPrefix(raw, "${") {
-		return value{}, false
-	}
-	expr, d := hclsyntax.ParseTemplate([]byte(raw), decodedTemplateFile, hcl.InitialPos)
-	wrap, ok := expr.(*hclsyntax.TemplateWrapExpr)
-	if d.HasErrors() || !ok {
+	wrap, _ := jsonTemplate(e).(*hclsyntax.TemplateWrapExpr)
+	if wrap == nil {
 		return value{}, false
 	}
 	evaluated := a.effective(e, bound)
 	at := origin{Range: e.Range()}
 	_, marks := evaluated.Unmark()
 	delete(marks, unobservedInput{})
-	if len(marks) > 0 || evaluated.IsWhollyKnown() {
+	if len(marks) > 0 || evaluated.IsWhollyKnown() && !a.templateNeedsMask(wrap.Wrapped) {
 		return fromValue(evaluated, at, p), true
 	}
 	v := a.readBound(wrap.Wrapped, p, func() cty.Value { return evaluated })
 	v.placeTemplate(at)
 	return v, true
+}
+
+func jsonTemplate(e hcl.Expression) hclsyntax.Expression {
+	if !hcljson.IsJSONExpression(e) {
+		return nil
+	}
+	raw := literalString(e)
+	if !strings.Contains(raw, "${") && !strings.Contains(raw, "%{") {
+		return nil
+	}
+	expr, d := hclsyntax.ParseTemplate([]byte(raw), decodedTemplateFile, hcl.InitialPos)
+	if d.HasErrors() {
+		return nil
+	}
+	return expr
 }
 
 func (v *value) placeTemplate(at origin) {
