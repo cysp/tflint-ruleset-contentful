@@ -22,7 +22,73 @@ locals {
 	const first = "jsonencode({size={min=8,max=2}})"
 	const second = "jsonencode({size={min=9,max=2}})"
 	const issue = "size.max must be at least min"
-	t.Run("known total resolves both gap lengths", func(t *testing.T) {
+	t.Run("partly known fields retain their validation siblings", func(t *testing.T) {
+		const fields = `locals {
+  wrapped = merge(local.rich_field, {validations = [
+    jsonencode({size={min=8,max=2}, message=var.mark}),
+    jsonencode({enabledMarks=["redacted-control"], message=sensitive(var.mark)}),
+    jsonencode({enabledMarks=["hostMark"]}),
+  ]})
+}
+`
+		for _, call := range []string{"reverse([local.wrapped])", "flatten([[local.wrapped]])"} {
+			t.Run(call, func(t *testing.T) {
+				root := fixture(t)
+				path := filepath.Join(root, "fields.tf")
+				writeFile(t, path, fields)
+				override := `resource "contentful_content_type" "article" { fields = ` + call + " }"
+				writeFile(t, filepath.Join(root, "override.tf"), override)
+				command(t, root, 0, "terraform", "validate")
+				const hostError = `unknown enabledMarks value "hostMark" (at "/0/validations/2/enabledMarks/0")`
+				for _, finding := range lint(t, root, issue, hostError) {
+					if finding.Message == issue {
+						checkSpan(t, finding.Range, "fields.tf", fields, "2")
+					} else {
+						checkSpan(t, finding.Range, "override.tf", override, call)
+					}
+				}
+				fixed := replaceOnce(t, fields, "min=8", "min=1")
+				writeFile(t, path, fixed)
+				lintSpans(t, root, "override.tf", override, map[string]string{hostError: call})
+				writeFile(t, path, replaceOnce(t, fixed, "hostMark", "bold"))
+				lint(t, root)
+			})
+		}
+	})
+	t.Run("partly known operation results", func(t *testing.T) {
+		const definitions = defs + `variable "note" { type=string }
+locals {
+  optional = var.pick ? [local.good] : []
+  required = jsonencode({size={min=8,max=2},message=var.note})
+}
+`
+		for _, tc := range []struct{ name, rules string }{
+			{"reverse", "reverse(concat(local.optional,[local.required]))"},
+			{"flatten", "flatten([local.optional,[local.required]])"},
+		} {
+			for _, syntax := range []string{"native", "json"} {
+				t.Run(tc.name+"_"+syntax, func(t *testing.T) {
+					root := fixture(t)
+					path := filepath.Join(root, "rules.tf")
+					writeFile(t, path, definitions)
+					if syntax == "json" {
+						writeJSONRules(t, root, tc.rules)
+					} else {
+						main := filepath.Join(root, "main.tf")
+						writeFile(t, main, replaceOnce(t, readFile(t, main), `[jsonencode({ regexp = { pattern = "^abc$", flags = "sumi" } })]`, tc.rules))
+					}
+					command(t, root, 0, "terraform", "validate")
+					for _, pick := range []string{"false", "true"} {
+						t.Setenv("TF_VAR_pick", pick)
+						lintSpans(t, root, "rules.tf", definitions, map[string]string{issue: "2"})
+					}
+					writeFile(t, path, replaceOnce(t, definitions, "min=8,max=2},message=var.note", "min=1,max=2},message=var.note"))
+					lint(t, root)
+				})
+			}
+		}
+	})
+	t.Run("bound gaps around an unknown encoded rule", func(t *testing.T) {
 		root := fixture(t)
 		writeFile(t, filepath.Join(root, "rules.tf"), defs+`
 variable "other" { type=bool }
@@ -31,15 +97,97 @@ variable "note" { type=string }
 		const rules = "concat(" + prefix + ",[jsonencode({size={min=8,max=2},message=var.note})],var.other ? [local.good] : [])"
 		src, span := writeJSONRules(t, root, rules)
 		command(t, root, 0, "terraform", "validate")
-		for _, tc := range []struct{ binding, index string }{{"false", "0"}, {"true", "1"}} {
-			t.Run(tc.binding, func(t *testing.T) {
-				t.Setenv("TF_VAR_pick", tc.binding)
-				t.Setenv("TF_VAR_other", tc.binding)
+		for _, tc := range []struct{ pick, other, index string }{
+			{"false", "false", "0"},
+			{"false", "true", "0"},
+			{"true", "false", "1"},
+			{"true", "true", "1"},
+		} {
+			t.Run(tc.pick+"_"+tc.other, func(t *testing.T) {
+				t.Setenv("TF_VAR_pick", tc.pick)
+				t.Setenv("TF_VAR_other", tc.other)
 				lintSpans(t, root, "model.tf.json", src, map[string]string{issue + ` (at "/` + tc.index + `/size/max")`: span})
 				writeJSONRules(t, root, strings.Replace(rules, "min=8", "min=1", 1))
 				lint(t, root)
 				writeJSONRules(t, root, rules)
 			})
+		}
+	})
+	t.Run("public unknown slots around an unpositioned rule", func(t *testing.T) {
+		root := fixture(t)
+		writeFile(t, filepath.Join(root, "rules.tf"), defs+`
+variable "other" { type=bool }
+variable "note" { type=string }
+variable "opaque" { type=string }
+`)
+		const rule = "jsonencode({size={min=8,max=2},message=var.note})"
+		const rules = "concat(var.pick ? [var.opaque] : [],[" + rule + "],var.other ? [var.opaque] : [])"
+		src, span := writeJSONRules(t, root, rules)
+		command(t, root, 0, "terraform", "validate")
+		column := strings.Index("${"+rules, "max=2") + len("max=") + 1
+		for _, pick := range []bool{false, true} {
+			t.Setenv("TF_VAR_pick", strconv.FormatBool(pick))
+			t.Setenv("TF_VAR_other", strconv.FormatBool(!pick))
+			lintSpans(t, root, "model.tf.json", src, map[string]string{fmt.Sprintf("%s (template line 1, column %d)", issue, column): span})
+		}
+		writeJSONRules(t, root, strings.Replace(rules, "min=8", "min=1", 1))
+		lint(t, root)
+	})
+	t.Run("mixed gaps retain the host and authored rules", func(t *testing.T) {
+		root := fixture(t)
+		writeFile(t, filepath.Join(root, "rules.tf"), defs+`
+variable "other" { type=bool }
+variable "note" { type=string }
+`)
+		const optional = "[jsonencode({size={min=3,max=1}})]"
+		const required = "[jsonencode({size={min=8,max=2},message=var.note})]"
+		const rules = "concat(var.pick ? " + optional + " : []," + required + ",var.other ? " + optional + " : [])"
+		t.Setenv("TF_VAR_pick", "true")
+		t.Setenv("TF_VAR_other", "false")
+		src, span := writeJSONRules(t, root, rules)
+		lintSpans(t, root, "model.tf.json", src, map[string]string{
+			issue + ` (at "/0/size/max")`: span, issue + ` (at "/1/size/max")`: span,
+		})
+		corrected := strings.Replace(rules, "min=8", "min=1", 1)
+		src, span = writeJSONRules(t, root, corrected)
+		lintSpans(t, root, "model.tf.json", src, map[string]string{issue + ` (at "/0/size/max")`: span})
+		writeJSONRules(t, root, strings.ReplaceAll(corrected, "min=3", "min=1"))
+		lint(t, root)
+	})
+	t.Run("mixed gaps locate a partly known field by its type", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "fields.tf")
+		const source = `variable "before" { type=bool }
+variable "after" { type=bool }
+locals {
+  symbol = merge(local.rich_field, {type="Symbol", validations=[]})
+  rich = merge(local.rich_field, {validations=[
+    jsonencode({size={min=8,max=2}, message=var.mark}),
+    jsonencode({enabledMarks=["hostMark"]}),
+  ]})
+}
+`
+		const call = "concat(var.before ? [local.symbol] : [], [local.rich], var.after ? [local.symbol] : [])"
+		span := strconv.Quote("${" + call + "}")
+		override := `{"resource":{"contentful_content_type":{"article":{"fields":` + span + `}}}}`
+		writeFile(t, filepath.Join(root, "override.tf.json"), override)
+		for _, tc := range []struct{ before, after, index string }{{"true", "false", "1"}, {"false", "true", "0"}} {
+			t.Setenv("TF_VAR_before", tc.before)
+			t.Setenv("TF_VAR_after", tc.after)
+			writeFile(t, path, source)
+			hostError := `unknown enabledMarks value "hostMark" (at "/` + tc.index + `/validations/1/enabledMarks/0")`
+			for _, finding := range lint(t, root, issue, hostError) {
+				if finding.Message == issue {
+					checkSpan(t, finding.Range, "fields.tf", source, "2")
+				} else {
+					checkSpan(t, finding.Range, "override.tf.json", override, span)
+				}
+			}
+			fixed := replaceOnce(t, source, "min=8", "min=1")
+			writeFile(t, path, fixed)
+			lintSpans(t, root, "override.tf.json", override, map[string]string{hostError: span})
+			writeFile(t, path, replaceOnce(t, fixed, "hostMark", "bold"))
+			lint(t, root)
 		}
 	})
 	t.Run("known length with an unknown encoded rule", func(t *testing.T) {

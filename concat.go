@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strconv"
 
 	"github.com/hashicorp/hcl/v2"
@@ -34,6 +35,7 @@ func (a *expressionReader) readConcat(call *hclsyntax.FunctionCallExpr, p positi
 	var host cty.Value
 	var observed value
 	var offsets []concatOffset
+	var onlyUnknown, unplaced bool
 	if !allKnown {
 		host = a.effective(call, bound)
 		if host.IsKnown() || host.IsMarked() {
@@ -46,6 +48,9 @@ func (a *expressionReader) readConcat(call *hclsyntax.FunctionCallExpr, p positi
 			if offsets == nil {
 				return observed
 			}
+			onlyUnknown = !slices.ContainsFunc(host.AsValueSlice(), func(v cty.Value) bool {
+				return v.IsKnown() || v.IsMarked()
+			})
 			bound = func() cty.Value { return host }
 		}
 	}
@@ -76,13 +81,17 @@ func (a *expressionReader) readConcat(call *hclsyntax.FunctionCallExpr, p positi
 			}
 		}
 		part := concatElements(arg, converted, input, source, p)
-		if offsets == nil {
+		if offsets == nil || onlyUnknown {
 			list.appendSequence(part)
-		} else if positioned {
-			fillConcatElements(observed.elements, host, start, part, converted)
+		}
+		if offsets != nil {
+			placed := fillConcatElements(observed.elements, host, offsets[i], part, converted)
+			unplaced = unplaced || !placed && len(part.elements) != 0
 		}
 	}
-	if offsets != nil {
+	// When every host slot is unknown and public, the authored sequence can
+	// retain a definite member even though several output indexes fit it.
+	if offsets != nil && (!onlyUnknown || !unplaced) {
 		return observed
 	}
 	// A future binding for list(any) can change the common element type.
@@ -123,19 +132,69 @@ type concatOffset struct{ lo, hi int }
 
 func (r concatOffset) fixed() (int, bool) { return r.lo, r.lo == r.hi }
 
-// Preserve every observed member, including objects with unknown descendants.
-// Only a wholly unknown, unprotected slot can receive a projected element.
-func fillConcatElements(elements []value, host cty.Value, start int, part value, converted cty.Value) {
-	if !converted.IsKnown() || part.firstGap != nil || len(part.elements) != converted.LengthInt() || start+len(part.elements) > len(elements) {
-		return
+// Align each operand before supplementing unknown descendants of a host value.
+func fillConcatElements(elements []value, host cty.Value, offsets concatOffset, part value, converted cty.Value) bool {
+	if !converted.IsKnown() || !part.hasFixedPositions() || len(part.elements) != converted.LengthInt() {
+		return false
+	}
+	start, ok := offsets.fixed()
+	if !ok {
+		start, ok = offsets.match(elements, part.elements)
+	}
+	if !ok || start+len(part.elements) > len(elements) {
+		return false
 	}
 	for j := range part.elements {
 		actual := host.Index(cty.NumberIntVal(int64(start + j)))
 		original := converted.Index(cty.NumberIntVal(int64(j)))
-		if !actual.IsKnown() && !actual.IsMarked() && original.Type().Equals(actual.Type()) {
-			elements[start+j] = part.placedElement(j)
+		if original.Type().Equals(actual.Type()) {
+			elements[start+j] = supplementValue(actual, elements[start+j], part.placedElement(j))
 		}
 	}
+	return true
+}
+
+// Known public content may rule out a position that length alone allows.
+// Stop once two placements remain, keeping their output indexes unresolved.
+func (r concatOffset) match(host, part []value) (int, bool) {
+	start := -1
+positions:
+	for i := r.lo; i <= min(r.hi, len(host)-len(part)); i++ {
+		for j, v := range part {
+			if conflictsWith(v, host[i+j]) {
+				continue positions
+			}
+		}
+		if start >= 0 {
+			return 0, false
+		}
+		start = i
+	}
+	return start, start >= 0
+}
+
+// Only shared public facts can disprove equality. Unknown and protected
+// values, including missing object keys, supply no conflicting evidence.
+func conflictsWith(a, b value) bool {
+	if a.marked || b.marked || a.kind == "" || b.kind == "" {
+		return false
+	}
+	if a.kind != b.kind {
+		return true
+	}
+	switch a.kind {
+	case "string":
+		return a.str != b.str
+	case "number":
+		return a.number.Cmp(b.number) != 0
+	case "object":
+		for k, member := range a.members {
+			if conflictsWith(member, b.members[k]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Bound each operand's start from both ends of the host's observed sequence.

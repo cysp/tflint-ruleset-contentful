@@ -18,7 +18,7 @@ func (a *expressionReader) readSequenceOperation(call *hclsyntax.FunctionCallExp
 	if host.IsMarked() {
 		return fromValue(host, origin{Range: call.Range()}, p), true
 	}
-	if host.IsKnown() {
+	if host.IsKnown() && (host.IsWhollyKnown() || name != "reverse" && name != "flatten") {
 		return value{}, false
 	}
 	arg := call.Args[0]
@@ -34,13 +34,19 @@ func (a *expressionReader) readSequenceOperation(call *hclsyntax.FunctionCallExp
 	if name == "flatten" {
 		result.tuple = true
 		if !a.appendFlattened(&result, arg, p) {
+			if host.IsKnown() {
+				return fromValue(host, result.at, p), true
+			}
 			return value{at: result.at, marked: true}, true
 		}
-		return result, true
+		return supplementSequence(host, result, p), true
 	}
 
 	input := a.read(arg, p)
 	if input.marked {
+		if host.IsKnown() {
+			return fromValue(host, result.at, p), true
+		}
 		return input, true
 	}
 	// Ordinary conversion tracing handles known lists and sets. Only their
@@ -57,7 +63,58 @@ func (a *expressionReader) readSequenceOperation(call *hclsyntax.FunctionCallExp
 		result.addGap(n - input.lastGap)
 		result.lastGap = n - *input.firstGap
 	}
-	return result, true
+	return supplementSequence(host, result, p), true
+}
+
+// Reverse and flatten preserve their leaves' types. The host can know a field
+// object and its validation list while an encoded rule inside is still unknown.
+func supplementSequence(host cty.Value, projected value, p position) value {
+	return supplementValue(host, fromValue(host, projected.at, p), projected)
+}
+
+func supplementValue(host cty.Value, observed, projected value) value {
+	if host.IsMarked() {
+		return observed
+	}
+	if !host.IsKnown() {
+		return projected
+	}
+	if projected.kind != observed.kind {
+		return observed
+	}
+	typ := host.Type()
+	if observed.kind == "object" && (typ.IsObjectType() || typ.IsMapType()) {
+		for it := host.ElementIterator(); it.Next(); {
+			k, child := it.Element()
+			key := k.AsString()
+			member, observedKey := observed.members[key]
+			if _, traced := projected.members[key]; observedKey && traced {
+				observed.members[key] = supplementValue(child, member, projected.placedMember(key))
+			}
+		}
+		return observed
+	}
+	if observed.kind != "array" || observed.set || projected.set || !typ.IsTupleType() && !typ.IsListType() {
+		return observed
+	}
+	// A known host length fixes both ends even with optional members inside.
+	n := len(projected.elements)
+	delta := len(observed.elements) - n
+	if delta < 0 || delta != 0 && projected.firstGap == nil {
+		return observed
+	}
+	for i := range projected.elements {
+		index := i
+		if delta != 0 && !projected.fixedIndex(i) {
+			if i < projected.lastGap {
+				continue
+			}
+			index += delta
+		}
+		actual := host.Index(cty.NumberIntVal(int64(index)))
+		observed.elements[index] = supplementValue(actual, observed.elements[index], projected.placedElement(i))
+	}
+	return observed
 }
 
 // Flatten only sequence layers. A marked nested collection protects the entire
