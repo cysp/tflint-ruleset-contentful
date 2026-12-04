@@ -55,7 +55,72 @@ resource "contentful_content_type" "preview" {
 	check(localBounds, replaceOnce(t, localCount, "max = 100", "max = 500"), nil)
 }
 
+func testScopedFileDecisions(t *testing.T) {
+	const base = `variable "file_note" { type = string }
+locals {
+  bad_file_rule = jsonencode({size={min=18,max=7}, message=var.file_note})
+  good_file_rule = jsonencode({size={min=1,max=7}})
+}
+resource "contentful_content_type" "guard" {
+  provider = cms.editor
+  for_each = { article = "guard.txt" }
+  space_id = "example"
+  environment_id = "master"
+  content_type_id = "probe"
+  name = "Probe"
+  description = ""
+  display_field = "title"
+  fields = [{ id="title", name="Title", type="Symbol", required=false, localized=false, validations=CHOICES }]
+}`
+	const guard = "try(length([file(each.value)]) == 1, false)"
+	const boundsError = "size.max must be at least min"
+	for _, tc := range []struct{ name, expression string }{
+		{"scalar", "[" + guard + " ? local.bad_file_rule : local.good_file_rule]"},
+		{"list", guard + " ? tolist([local.bad_file_rule]) : tolist([])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fixture(t)
+			source := replaceOnce(t, base, "CHOICES", tc.expression)
+			path := filepath.Join(root, "guard.tf")
+			writeFile(t, path, source)
+			command(t, root, 0, "terraform", "validate")
+			lint(t, root)
+			file := filepath.Join(root, "guard.txt")
+			writeFile(t, file, "public")
+			lintSpans(t, root, "guard.tf", source, map[string]string{boundsError: "7"})
+			writeFile(t, file, string([]byte{0xff}))
+			lint(t, root)
+			writeFile(t, file, "public")
+			writeFile(t, path, replaceOnce(t, source, "min=18", "min=1"))
+			lint(t, root)
+		})
+	}
+	t.Run("preserve shared and protected sources", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "guard.tf")
+		file := filepath.Join(root, "guard.txt")
+		// A scoped member can be unknown to the local reader while the host
+		// knows it. The two uses still have a single authored repair site.
+		writeFile(t, file, "public")
+		source := replaceOnce(t, base, "CHOICES", guard+
+			" ? tolist([local.bad_file_rule, local.bad_file_rule, jsonencode({size={min=1,max=7},message=file(each.value)})]) : tolist([])")
+		source = replaceOnce(t, source, "message=var.file_note", `message="fixed"`)
+		writeFile(t, path, source)
+		lintSpans(t, root, "guard.tf", source, map[string]string{boundsError: "7"})
+		writeFile(t, path, replaceOnce(t, source, "min=18", "min=1"))
+		lint(t, root)
+
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		source = replaceOnce(t, base, "CHOICES", "["+guard+` ? file("unreachable.txt") : sensitive(local.good_file_rule)]`)
+		writeFile(t, path, source)
+		lint(t, root)
+	})
+}
+
 func testInstanceExpressions(t *testing.T) {
+	t.Run("scoped file decisions", testScopedFileDecisions)
 	t.Run("managed resource inputs", testManagedResourceInputs)
 	t.Run("module input supplies repeated fields", testRepeatedModuleInput)
 	resource := func(meta, fields string) string {
