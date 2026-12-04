@@ -52,6 +52,8 @@ locals {
 		{"sorted intersection", "sort(tolist(local.both))", true},
 		{"set membership", "local.minus", true},
 		{"list membership", "tolist(local.both)", true},
+		{"list preserves explicit sort", `[tolist(sort(local.minus))[0]]`, true},
+		{"set drops explicit sort", `[tolist(toset(sort(local.minus)))[0]]`, false},
 		{"sorted fixed prefix", "[sort(tolist(local.minus))[0]]", true},
 		{"unsorted ambiguous index", "[tolist(local.minus)[0]]", false},
 		{"possible subtraction", `sort(tolist(setsubtract(toset([local.typo,"underline"]),toset(var.pick ? [] : [local.typo]))))`, false},
