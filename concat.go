@@ -22,10 +22,20 @@ func (a *expressionReader) readConcat(call *hclsyntax.FunctionCallExpr, p positi
 			// HCL expands a known collection and transfers its marks to the
 			// arguments. An empty expansion transfers no marks.
 			raw, marks := v.Unmark()
-			if len(marks) != 0 && (!raw.IsKnown() || !raw.IsNull() && raw.CanIterateElements() && raw.ElementIterator().Next()) {
+			if !raw.IsKnown() {
+				if len(marks) != 0 {
+					return value{at: at, marked: true}
+				}
+				return a.readEvaluated(call, p, bound)
+			}
+			typ := raw.Type()
+			if raw.IsNull() || !typ.IsListType() && !typ.IsTupleType() && !typ.IsSetType() {
+				return a.readEvaluated(call, p, bound)
+			}
+			if len(marks) != 0 && raw.LengthInt() > 0 {
 				return value{at: at, marked: true}
 			}
-			if !raw.IsKnown() || raw.IsNull() || !raw.Type().IsTupleType() && !raw.Type().IsListType() {
+			if typ.IsSetType() {
 				return a.readEvaluated(call, p, bound)
 			}
 			args = append(args, raw.AsValueSlice()...)
@@ -88,6 +98,9 @@ func (a *expressionReader) readConcat(call *hclsyntax.FunctionCallExpr, p positi
 			source = source.child(strconv.Itoa(expanded))
 			steps := []sourceStep{{index: cty.NumberIntVal(int64(expanded))}}
 			input, _ = a.readSource(expr, p, steps, a.scope, binding)
+			if !a.scope.dependsOn(expr) {
+				input.use = &source
+			}
 		} else {
 			input = a.readBound(expr, p, binding)
 		}

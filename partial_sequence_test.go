@@ -153,6 +153,26 @@ locals {
   invalid_parts = [[local.bad], null]
 }
 `
+	t.Run("expanded argument placements", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		source := replaceOnce(t, readFile(t, path), titleRules, "concat(local.parts...) # first")
+		source = replaceOnce(t, source, "    local.rich_field,", `    {
+      id="subtitle", name="Subtitle", type="Symbol", required=true, localized=false
+      validations = concat(local.parts...) # second
+    },
+    local.rich_field,`)
+		source += replaceOnce(t, definitions, "size={min=8,max=2}", "range={min=8}")
+		writeFile(t, path, source)
+		command(t, root, 0, "terraform", "validate")
+		const issue = `range does not apply to Symbol (at "/1/0")`
+		checkUseSiteFindings(t, root, "main.tf", source, map[string]useSiteFinding{
+			"first":  {issue, "local.parts"},
+			"second": {issue, "local.parts"},
+		})
+		writeFile(t, path, replaceOnce(t, source, "range={min=8}", "size={min=8}"))
+		lint(t, root)
+	})
 	for _, tc := range []struct {
 		name, rules string
 		want        bool
