@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -55,8 +56,16 @@ func (d *diagnostics) report(at origin, format string, args ...any) {
 	if at.path != "" {
 		message = fmt.Sprintf("%s (at %q)", message, at.path)
 	}
-	if site := at.templateSource; site.line != 0 {
-		message += fmt.Sprintf(" (template line %d, column %d", site.line, site.column)
+	for site := at.source; site != nil; site = site.source {
+		if site.Filename == decodedTemplateFile {
+			message += fmt.Sprintf(" (template line %d, column %d", site.Start.Line, site.Start.Column)
+		} else {
+			filename := site.Filename
+			if filepath.Dir(filename) == filepath.Dir(at.Filename) {
+				filename = filepath.Base(filename)
+			}
+			message += fmt.Sprintf(" (source %s:%d:%d", filename, site.Start.Line, site.Start.Column)
+		}
 		if site.path != "" {
 			message += fmt.Sprintf(", value path %q", site.path)
 		}

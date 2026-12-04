@@ -118,17 +118,7 @@ resource "contentful_content_type" "article" {
 		t.Setenv("TF_VAR_choices", "[]")
 		lint(t, root, "in choice must be string or number or null (got boolean)")
 	})
-	t.Run("context error after optional prefix", func(t *testing.T) {
-		root := fixture(t)
-		path := filepath.Join(root, "main.tf")
-		source := replaceOnce(t, readFile(t, path), titleRules, "local.selected") + definitions + `
-locals { selected = concat(local.optional, [jsonencode({range = {min = 2}})]) }
-`
-		writeFile(t, path, source)
-		lintSpans(t, root, "main.tf", source, map[string]string{"range does not apply to Symbol": "local.selected"})
-		writeFile(t, path, replaceOnce(t, source, "range = {min = 2}", "size = {min = 2}"))
-		lint(t, root)
-	})
+	t.Run("context errors after optional prefix", testPartialSequencePlacements)
 	t.Run("unknown rules can supply a required node", func(t *testing.T) {
 		root := fixture(t)
 		path := filepath.Join(root, "main.tf")
