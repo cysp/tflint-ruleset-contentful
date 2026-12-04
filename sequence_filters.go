@@ -51,6 +51,9 @@ func (a *expressionReader) readFilteredSequence(call *hclsyntax.FunctionCallExpr
 	if !a.publicSources(call.Args[0], a.scope, map[string]bool{}, policy) {
 		return value{}, false
 	}
+	if name == "sort" && !a.repeatableInputs(call.Args[0]) {
+		return value{at: origin{Range: call.Range()}}, true
+	}
 	prior := a.err
 	a.err = nil
 	defer func() { a.err = prior }()

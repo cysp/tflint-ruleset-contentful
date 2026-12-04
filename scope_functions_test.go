@@ -51,3 +51,21 @@ func TestScopedStartsWith(t *testing.T) {
 		})
 	}
 }
+
+func TestHostFunctionClass(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want hostFunctionEffects
+	}{
+		{"core::uuid", volatileHost},
+		{"core::uuidv5", stableHost},
+		{"templatefile", unauditedHost},
+		{"templatestring", unauditedHost},
+		{"core::future", unauditedHost},
+		{"provider::example::uuid", unauditedHost},
+	} {
+		if got := hostFunctionClass(tc.name); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

@@ -275,25 +275,15 @@ func (a *expressionReader) readReference(e hcl.Expression, p position, keys []so
 		for _, step := range steps {
 			member = member.child(step.index)
 		}
-		step := b.step
-		if b.resourceEach {
-			if len(steps) == 0 {
-				return value{}, false
-			}
-			switch {
-			case steps[0].index.RawEquals(cty.StringVal("key")):
-				step.selectKey = true
-			case steps[0].index.RawEquals(cty.StringVal("value")):
-			default:
-				return value{}, false
-			}
-			steps = steps[1:]
+		path, ok := b.sourcePath(steps)
+		if !ok {
+			return value{}, false
 		}
 		actual := member()
 		if actual != cty.NilVal && actual.IsMarked() {
 			return fromValue(actual, at, p), true
 		}
-		traced, ok := a.readSource(b.source, p, slices.Concat([]sourceStep{step}, steps), b.outer, member.or(bound))
+		traced, ok := a.readSource(b.source, p, path, b.outer, member.or(bound))
 		if ok && actual != cty.NilVal {
 			traced = preserveStoredMarks(actual, traced)
 		}

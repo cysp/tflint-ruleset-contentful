@@ -4,6 +4,7 @@ import (
 	"iter"
 	"math/big"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -26,6 +27,25 @@ type binding struct {
 	publicSource func(cty.Value, hcl.Traversal) bool
 	source       hcl.Expression
 	step         sourceStep
+}
+
+// sourcePath translates a traversal of an iterator into a path in its collection.
+func (b binding) sourcePath(steps []sourceStep) ([]sourceStep, bool) {
+	step := b.step
+	if b.resourceEach {
+		if len(steps) == 0 {
+			return nil, false
+		}
+		switch {
+		case steps[0].index.RawEquals(cty.StringVal("key")):
+			step.selectKey = true
+		case steps[0].index.RawEquals(cty.StringVal("value")):
+		default:
+			return nil, false
+		}
+		steps = steps[1:]
+	}
+	return slices.Concat([]sourceStep{step}, steps), true
 }
 
 type iterationScope map[string]binding
@@ -94,68 +114,106 @@ func (a *expressionReader) instances(attrs hclext.Attributes, fields, space *hcl
 func (a *expressionReader) publicRepetition(expr hcl.Expression) func(cty.Value, hcl.Traversal) bool {
 	locals := map[string]bool{}
 	whole := sync.OnceValue(func() bool { return a.publicExpression(expr, nil, locals) })
-	constructors := map[hcl.Expression]map[string]hcl.Expression{}
+	constructors := staticConstructors{}
 	return func(instance cty.Value, ref hcl.Traversal) bool {
 		if whole() {
 			return true
 		}
-		if len(ref) < 2 || ref.RootName() != "each" {
+		if instance == cty.NilVal || ref.RootName() != "each" {
 			return false
 		}
-		name, known := objectKey(instance)
-		if !known {
-			return false
-		}
-		source := a.publicObjectMembers(expr, constructors)[name]
-		attr, ok := ref[1].(hcl.TraverseAttr)
-		if source == nil || !ok {
-			return false
-		}
-		if attr.Name == "key" {
-			return true
-		}
-		if attr.Name != "value" {
-			return false
-		}
-		for _, step := range traversalKeys(ref[2:]) {
-			name, known := objectKey(step.index)
-			if !known {
-				return false
-			}
-			source = a.publicObjectMembers(source, constructors)[name]
-			if source == nil {
-				return false
-			}
-		}
-		return a.publicExpression(source, nil, locals)
+		b := binding{source: expr, resourceEach: true, step: sourceStep{index: instance}}
+		source, scope := a.referenceSource(ref, iterationScope{"each": b}, constructors)
+		return source != nil && source != expr && a.publicExpression(source, scope, locals)
 	}
 }
 
-func (a *expressionReader) publicObjectMembers(expr hcl.Expression, cache map[hcl.Expression]map[string]hcl.Expression) map[string]hcl.Expression {
-	if members, checked := cache[expr]; checked {
+// Bindings shadow module namespaces, and their sources have their own scope.
+func (a *expressionReader) traversalSource(ref hcl.Traversal, scope iterationScope, tail []sourceStep) (hcl.Expression, iterationScope, []sourceStep) {
+	if b, bound := scope[ref.RootName()]; bound {
+		steps, ok := b.sourcePath(traversalKeys(ref[1:]))
+		if !ok {
+			return b.source, b.outer, nil
+		}
+		return b.source, b.outer, slices.Concat(steps, tail)
+	}
+	if len(ref) > 1 && ref.RootName() == "local" {
+		if attr, ok := ref[1].(hcl.TraverseAttr); ok {
+			return a.locals[attr.Name], nil, slices.Concat(traversalKeys(ref[2:]), tail)
+		}
+	}
+	return nil, nil, nil
+}
+
+// Follow the same statically selected source for protection and repeatability.
+// At a dynamic or opaque selection, inspect every possible member of the
+// remaining expression. A local declaration always has module scope.
+func (a *expressionReader) referenceSource(ref hcl.Traversal, scope iterationScope, cache staticConstructors) (hcl.Expression, iterationScope) {
+	source, scope, steps := a.traversalSource(ref, scope, nil)
+	seen := map[hcl.Expression]bool{}
+	for source != nil && len(steps) > 0 {
+		node := unwrapExpression(source)
+		if tr, diags := hcl.AbsTraversalForExpr(node); !diags.HasErrors() {
+			alias, outer, path := a.traversalSource(tr, scope, steps)
+			if alias == nil || seen[node] {
+				return source, scope
+			}
+			seen[node] = true
+			source, scope, steps = alias, outer, path
+			continue
+		}
+		step := steps[0]
+		steps = steps[1:]
+		switch n := node.(type) {
+		case *hclsyntax.ObjectConsExpr:
+			name, ok := objectKey(step.index)
+			if !ok {
+				return source, scope
+			}
+			member, ok := a.staticMembers(n, cache)[name]
+			if !ok {
+				return source, scope
+			}
+			if step.selectKey {
+				source = member.KeyExpr
+			} else {
+				source = member.ValueExpr
+			}
+		case *hclsyntax.TupleConsExpr:
+			i, ok := sequenceIndex(step.index, len(n.Exprs))
+			if !ok {
+				return source, scope
+			}
+			if step.selectKey {
+				return &hclsyntax.LiteralValueExpr{Val: step.index, SrcRange: n.Range()}, scope
+			}
+			source = n.Exprs[i]
+		default:
+			return source, scope
+		}
+	}
+	return source, scope
+}
+
+// Literal keys establish each value's provenance independently of its siblings.
+type staticConstructors map[*hclsyntax.ObjectConsExpr]map[string]hclsyntax.ObjectConsItem
+
+func (a *expressionReader) staticMembers(e *hclsyntax.ObjectConsExpr, cache staticConstructors) map[string]hclsyntax.ObjectConsItem {
+	if members, ok := cache[e]; ok {
 		return members
 	}
-	cache[expr] = nil // also breaks cycles through local aliases
-	switch e := unwrapExpression(expr).(type) {
-	case *hclsyntax.ScopeTraversalExpr:
-		if tr := e.Traversal; len(tr) == 2 && tr.RootName() == "local" {
-			if attr, ok := tr[1].(hcl.TraverseAttr); ok {
-				cache[expr] = a.publicObjectMembers(a.locals[attr.Name], cache)
-			}
+	members := make(map[string]hclsyntax.ObjectConsItem, len(e.Items))
+	for _, item := range e.Items {
+		v, d := item.KeyExpr.Value(&hcl.EvalContext{})
+		name, known := objectKey(v)
+		if d.HasErrors() || !known || !a.publicExpression(item.KeyExpr, nil, map[string]bool{}) {
+			members = nil
+			break
 		}
-	case *hclsyntax.ObjectConsExpr:
-		members := make(map[string]hcl.Expression, len(e.Items))
-		for _, item := range e.Items {
-			v, diags := item.KeyExpr.Value(&hcl.EvalContext{})
-			name, known := objectKey(v)
-			if diags.HasErrors() || !known || !a.publicExpression(item.KeyExpr, nil, map[string]bool{}) {
-				return nil
-			}
-			members[name] = item.ValueExpr
-		}
-		cache[expr] = members
+		members[name] = item
 	}
-	return cache[expr]
+	cache[e] = members
+	return members
 }
 
 func instanceCount(v cty.Value) (int, bool) {

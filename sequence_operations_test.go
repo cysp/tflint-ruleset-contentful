@@ -359,6 +359,14 @@ func testSortedMarks(t *testing.T) {
 		writeFile(t, path, replaceOnce(t, src, "type = list(string)", "type = list(string)\n  sensitive = true"))
 		lint(t, root)
 	})
+	t.Run("file operand preserves a sorted literal", func(t *testing.T) {
+		writeFile(t, filepath.Join(root, "mark.txt"), "bold")
+		const expression = `sort(concat(["itlaic",file("mark.txt")],var.pick ? ["underline"] : []))`
+		src := withMarks(expression)
+		lintSpans(t, root, "main.tf", src, map[string]string{issue: typo})
+		withMarks(replaceOnce(t, expression, typo, `"italic"`))
+		lint(t, root)
+	})
 	t.Run("optional host function preserves a separate mark", func(t *testing.T) {
 		writeFile(t, filepath.Join(root, "mark.txt"), "bold")
 		const expr = `concat(sort(var.pick ? [file("mark.txt")] : []), ["itlaic"])`

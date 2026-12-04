@@ -6,6 +6,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	tfmarks "github.com/terraform-linters/tflint-plugin-sdk/terraform/lang/marks"
+	"github.com/zclconf/go-cty/cty"
 )
 
 // A function such as can can return an unmarked result derived from protected
@@ -65,7 +66,7 @@ func (a *expressionReader) publicSources(e hcl.Expression, scope iterationScope,
 			case "sensitive", "nonsensitive":
 				public = policy == releasedPrimitive
 			default:
-				public = pure
+				public = pure || policy == collectionInput && hostFunctionClass(v.Name) != unauditedHost
 			}
 		}
 		return nil
@@ -73,46 +74,127 @@ func (a *expressionReader) publicSources(e hcl.Expression, scope iterationScope,
 	if !public {
 		return false
 	}
+	constructors := staticConstructors{}
 	for _, tr := range e.Variables() {
 		if releasedRefs[tr.SourceRange()] {
 			continue
 		}
+		var source hcl.Expression
+		var sourceScope iterationScope
 		if b, bound := scope[tr.RootName()]; bound {
-			if b.publicSource == nil || !b.publicSource(b.step.index, tr) {
+			if policy != collectionInput || b.source == nil {
+				if b.publicSource == nil || !b.publicSource(b.step.index, tr) {
+					return false
+				}
+				continue
+			}
+			v, d := tr.TraverseAbs(&hcl.EvalContext{Variables: map[string]cty.Value{tr.RootName(): b.val}})
+			if d.HasErrors() || v.ContainsMarked() {
+				return false
+			}
+		} else {
+			if len(tr) < 2 {
+				return false
+			}
+			attr, ok := tr[1].(hcl.TraverseAttr)
+			if !ok {
+				return false
+			}
+			switch tr.RootName() {
+			case "var":
+				protection := a.rootVars[attr.Name]
+				if protection != publicInput && (policy != releasedPrimitive || protection != sensitiveInput) {
+					return false
+				}
+				continue
+			case "local":
+				source = a.locals[attr.Name]
+			default:
+				return false
+			}
+		}
+		if policy == collectionInput {
+			source, sourceScope = a.referenceSource(tr, scope, constructors)
+		}
+		if source == nil {
+			return false
+		}
+		if sourceScope != nil {
+			if !a.publicSources(source, sourceScope, locals, policy) {
 				return false
 			}
 			continue
 		}
-		if len(tr) < 2 {
-			return false
+		key := source.Range().String()
+		if _, seen := locals[key]; !seen {
+			locals[key] = false
+			locals[key] = a.publicSources(source, nil, locals, policy)
 		}
-		attr, ok := tr[1].(hcl.TraverseAttr)
-		if !ok {
-			return false
-		}
-		switch tr.RootName() {
-		case "var":
-			protection := a.rootVars[attr.Name]
-			if protection != publicInput && (policy != releasedPrimitive || protection != sensitiveInput) {
-				return false
-			}
-		case "local":
-			if _, seen := locals[attr.Name]; !seen {
-				expr := a.locals[attr.Name]
-				if expr == nil {
-					return false
-				}
-				locals[attr.Name] = false
-				locals[attr.Name] = a.publicSources(expr, nil, locals, policy)
-			}
-			if !locals[attr.Name] {
-				return false
-			}
-		default:
+		if !locals[key] {
 			return false
 		}
 	}
 	return true
+}
+
+// These additional core functions in TFLint's Terraform function registry
+// cannot introduce a mark independently of their arguments. The host still
+// evaluates the call. Templates and extension functions have no such proof.
+type hostFunctionEffects uint8
+
+const (
+	unauditedHost hostFunctionEffects = iota
+	stableHost
+	volatileHost
+)
+
+// TFLint registers these functions and keeps its impureFunctions list private.
+// https://github.com/terraform-linters/tflint/blob/v0.66.0/terraform/lang/functions.go#L18-L224
+func hostFunctionClass(name string) hostFunctionEffects {
+	switch strings.TrimPrefix(name, "core::") {
+	case "bcrypt", "timestamp", "uuid":
+		return volatileHost
+	case "abspath", "alltrue", "anytrue", "base64decode", "base64encode", "base64gzip", "base64sha256", "base64sha512",
+		"basename", "cidrhost", "cidrnetmask", "cidrsubnet", "cidrsubnets", "coalesce", "convert", "dirname",
+		"endswith", "ephemeralasnull", "index", "issensitive", "list", "log", "lookup", "map", "matchkeys", "md5",
+		"one", "pathexpand", "plantimestamp", "pow", "rsadecrypt", "sha1", "sha256", "sha512", "strcontains",
+		"sum", "textdecodebase64", "textencodebase64", "timecmp", "transpose", "urlencode", "uuidv5",
+		"yamldecode", "yamlencode":
+		return stableHost
+	}
+	return unauditedHost
+}
+
+// TFLint evaluates separate expressions through separate host requests. Its
+// three impure functions can return different values within the same lint run.
+// A public result remains public even when it cannot establish equality.
+func (a *expressionReader) repeatableInputs(e hcl.Expression) bool {
+	seen := map[hcl.Expression]bool{}
+	constructors := staticConstructors{}
+	var stable func(hcl.Expression, iterationScope) bool
+	stable = func(expr hcl.Expression, scope iterationScope) bool {
+		if scope == nil {
+			if seen[expr] {
+				return true
+			}
+			seen[expr] = true
+		}
+		volatile := false
+		visitFunctionCalls(expr, func(call *hclsyntax.FunctionCallExpr) {
+			volatile = volatile || hostFunctionClass(call.Name) == volatileHost
+		})
+		if volatile {
+			return false
+		}
+		for _, ref := range expr.Variables() {
+			source, sourceScope := a.referenceSource(ref, scope, constructors)
+			if source != nil && !stable(source, sourceScope) {
+				return false
+			}
+		}
+		return true
+	}
+	return stable(e, a.scope)
 }
 
 // A primitive has no nested marks. Its explicit release permits sensitivity
