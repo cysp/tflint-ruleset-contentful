@@ -168,28 +168,32 @@ func (a *expressionReader) functions(e hcl.Expression) map[string]function.Funct
 }
 
 func registerUnknownFunctions(funcs map[string]function.Function, e hcl.Expression) {
+	visitFunctionCalls(e, func(call *hclsyntax.FunctionCallExpr) {
+		if _, known := funcs[call.Name]; !known {
+			funcs[call.Name] = unknownFunction
+		}
+	})
+}
+
+func visitFunctionCalls(e hcl.Expression, visit func(*hclsyntax.FunctionCallExpr)) {
 	if node, ok := e.(hclsyntax.Node); ok {
 		_ = hclsyntax.VisitAll(node, func(n hclsyntax.Node) hcl.Diagnostics {
-			if call, ok := n.(*hclsyntax.FunctionCallExpr); ok {
-				if _, known := funcs[call.Name]; !known {
-					funcs[call.Name] = unknownFunction
-				}
+			if call, yes := n.(*hclsyntax.FunctionCallExpr); yes {
+				visit(call)
 			}
 			return nil
 		})
 	} else if pairs, d := hcl.ExprMap(e); !d.HasErrors() {
 		for _, pair := range pairs {
-			registerUnknownFunctions(funcs, pair.Key)
-			registerUnknownFunctions(funcs, pair.Value)
+			visitFunctionCalls(pair.Key, visit)
+			visitFunctionCalls(pair.Value, visit)
 		}
 	} else if list, d := hcl.ExprList(e); !d.HasErrors() {
 		for _, item := range list {
-			registerUnknownFunctions(funcs, item)
+			visitFunctionCalls(item, visit)
 		}
-	} else if raw := literalString(e); strings.Contains(raw, "${") || strings.Contains(raw, "%{") {
-		if tmpl, d := hclsyntax.ParseTemplate([]byte(raw), e.Range().Filename, hcl.InitialPos); !d.HasErrors() {
-			registerUnknownFunctions(funcs, tmpl)
-		}
+	} else if tmpl := jsonTemplate(e); tmpl != nil {
+		visitFunctionCalls(tmpl, visit)
 	}
 }
 

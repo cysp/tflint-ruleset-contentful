@@ -48,11 +48,11 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 	if err != nil {
 		return err
 	}
-	reader := expressionReader{runner: runner, childModule: !path.IsRoot(), locals: map[string]hcl.Expression{}, publicRootVars: map[string]bool{}}
+	reader := expressionReader{runner: runner, files: sources.files, childModule: !path.IsRoot(), locals: map[string]hcl.Expression{}, rootVars: map[string]inputProtection{}}
 	for _, block := range module.Blocks {
 		if block.Type == "variable" {
 			if path.IsRoot() {
-				reader.publicRootVars[block.Labels[0]] = publicVariable(block.Body.Attributes)
+				reader.rootVars[block.Labels[0]] = variableProtection(block.Body.Attributes)
 			}
 			continue
 		}
@@ -103,14 +103,30 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 }
 
 // Root inputs come from literals. Only their declarations can protect them.
-func publicVariable(flags hclext.Attributes) bool {
-	for _, flag := range flags {
-		v, diags := flag.Expr.Value(nil)
-		if diags.HasErrors() || !v.RawEquals(cty.False) {
-			return false
+type inputProtection int
+
+const (
+	opaqueInput inputProtection = iota
+	sensitiveInput
+	publicInput
+)
+
+func variableProtection(flags hclext.Attributes) inputProtection {
+	result := publicInput
+	for name, flag := range flags {
+		v, d := flag.Expr.Value(nil)
+		if d.HasErrors() {
+			return opaqueInput
 		}
+		if v.RawEquals(cty.False) {
+			continue
+		}
+		if name != "sensitive" || !v.RawEquals(cty.True) {
+			return opaqueInput
+		}
+		result = sensitiveInput
 	}
-	return true
+	return result
 }
 
 type resourceSource struct {
@@ -119,6 +135,7 @@ type resourceSource struct {
 }
 
 type moduleSources struct {
+	files        map[string]*hcl.File
 	requirements hclext.Attributes
 	resources    map[string]resourceSource
 }
@@ -139,6 +156,7 @@ func readModuleSources(runner tflint.Runner) (moduleSources, error) {
 	if err != nil {
 		return sources, err
 	}
+	sources.files = files
 	var primary, overrides []string
 	for _, path := range slices.Sorted(maps.Keys(files)) {
 		if isOverrideFile(path) {

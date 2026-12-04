@@ -9,6 +9,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	hcljson "github.com/hashicorp/hcl/v2/json"
+	tfmarks "github.com/terraform-linters/tflint-plugin-sdk/terraform/lang/marks"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 )
@@ -20,6 +21,10 @@ type unobservedInput struct{}
 // An unexpanded expression belongs to the host's module scope. Only expressions
 // that actually reference a bound iterator need a local HCL evaluation context.
 func (a *expressionReader) scopedContext(e hcl.Expression, nativeRefs bool) (*hcl.EvalContext, bool) {
+	return a.inputContext(e, nativeRefs, a.moduleValue, false)
+}
+
+func (a *expressionReader) inputContext(e hcl.Expression, nativeRefs bool, read func(hcl.Expression) cty.Value, allowSensitive bool) (*hcl.EvalContext, bool) {
 	variables := map[string]cty.Value{}
 	members := map[string]map[string]cty.Value{}
 	for _, ref := range e.Variables() {
@@ -42,7 +47,7 @@ func (a *expressionReader) scopedContext(e hcl.Expression, nativeRefs bool) (*hc
 			continue
 		}
 		v := cty.DynamicVal
-		publicRootInput := root == "var" && a.publicRootVars[attr.Name]
+		publicRootInput := root == "var" && a.rootVars[attr.Name] == publicInput
 		if !nativeRefs && !publicRootInput {
 			// An embedded reference has no addressable SDK source. A module
 			// caller can mark its argument independently of the declaration.
@@ -50,11 +55,11 @@ func (a *expressionReader) scopedContext(e hcl.Expression, nativeRefs bool) (*hc
 		}
 		switch {
 		case root == "local" && a.locals[attr.Name] != nil:
-			v = a.moduleValue(a.locals[attr.Name])
+			v = read(a.locals[attr.Name])
 		case nativeRefs && root != "data" && root != "ephemeral":
 			// Native traversal ranges are original source accepted by the SDK.
 			tr := ref[:2]
-			v = a.moduleValue(&hclsyntax.ScopeTraversalExpr{Traversal: tr, SrcRange: tr.SourceRange()})
+			v = a.hostValue(&hclsyntax.ScopeTraversalExpr{Traversal: tr, SrcRange: tr.SourceRange()})
 		}
 		members[root][attr.Name] = v
 	}
@@ -68,17 +73,15 @@ func (a *expressionReader) scopedContext(e hcl.Expression, nativeRefs bool) (*hc
 		}
 		_, marks := v.UnmarkDeep()
 		delete(marks, unobservedInput{})
+		if allowSensitive {
+			delete(marks, tfmarks.Sensitive)
+		}
 		if len(marks) > 0 {
 			public = false
 		}
 		// An operation such as can or an object index can discard a mark.
 		// Keep public siblings, but withhold the underlying protected input.
-		masked, err := cty.Transform(v, func(_ cty.Path, elem cty.Value) (cty.Value, error) {
-			if elem.IsMarked() {
-				return cty.UnknownVal(elem.Type()).WithMarks(elem.Marks()), nil
-			}
-			return elem, nil
-		})
+		masked, err := maskProtected(v, allowSensitive)
 		if err != nil {
 			return nil, false
 		}
@@ -87,13 +90,22 @@ func (a *expressionReader) scopedContext(e hcl.Expression, nativeRefs bool) (*hc
 	return &hcl.EvalContext{Variables: variables, Functions: a.functions(e)}, public
 }
 
+func maskProtected(v cty.Value, allowSensitive bool) (cty.Value, error) {
+	return cty.Transform(v, func(_ cty.Path, elem cty.Value) (cty.Value, error) {
+		if elem.IsMarked() && (!allowSensitive || len(elem.Marks()) != 1 || !elem.HasMark(tfmarks.Sensitive)) {
+			return cty.UnknownVal(elem.Type()).WithMarks(elem.Marks()), nil
+		}
+		return elem, nil
+	})
+}
+
 func (a *expressionReader) inScope(e hcl.Expression, bound boundValue) (cty.Value, hcl.Diagnostics) {
 	ctx, public := a.scopedContext(e, !hcljson.IsJSONExpression(e) && e.Range().Filename != decodedTemplateFile)
 	if ctx == nil {
 		return cty.DynamicVal, nil
 	}
 	var host cty.Value
-	if public && bound != nil {
+	if public && bound != nil && (e.Range().Filename != decodedTemplateFile || !a.templateNeedsMask(e)) {
 		host = bound()
 		if host != cty.NilVal && (host.IsWhollyKnown() || host.IsMarked()) {
 			return host, nil
