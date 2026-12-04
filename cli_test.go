@@ -211,6 +211,7 @@ func TestTFLint(t *testing.T) {
 
 	t.Run("module validation lists", testModuleValidationLists)
 	t.Run("partial sequences", testPartialSequences)
+	t.Run("filtered row selections", testFilteredRowSelections)
 	t.Run("coalescelist", testCoalescelist)
 	t.Run("chunklist", testChunklist)
 	t.Run("singleton set", testSingletonSet)

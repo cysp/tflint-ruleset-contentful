@@ -179,6 +179,9 @@ func (a *expressionReader) appendFlattened(out *value, expr hcl.Expression, p po
 	if raw.IsMarked() || raw.IsNull() {
 		return false
 	}
+	if a.appendGroupedValues(out, expr, p) {
+		return true
+	}
 	if items, diags := hcl.ExprList(expr); !diags.HasErrors() {
 		for _, item := range items {
 			v := a.evaluate(item)

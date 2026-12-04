@@ -214,6 +214,8 @@ func (a *expressionReader) readReference(e hcl.Expression, p position, keys []so
 	}
 	at := origin{Range: e.Range()}
 	switch n := e.(type) {
+	case *hclsyntax.SplatExpr:
+		return a.readRowSplat(n, p, keys, bound)
 	case *hclsyntax.IndexExpr:
 		k := a.evaluate(n.Key)
 		if k.IsMarked() {
@@ -604,15 +606,15 @@ func (a *expressionReader) selectedBranch(e *hclsyntax.ConditionalExpr, bound bo
 // Project the iteration once, keeping the lexical scope of each output. Both
 // direct reads and subsequent selections (for example each.value.fields from
 // a for_each comprehension) can then follow the same source expression.
-type forElement struct {
-	scope iterationScope
-	key   string
+type forRows struct {
+	sequenceShape
+	required []iterationScope
+	optional []iterationScope
 }
 type forProjection struct {
-	sequenceShape
-	elements []forElement
-	groups   map[string][]int
-	host     boundValue
+	forRows
+	groups map[string]*forRows
+	host   boundValue
 }
 
 func (a *expressionReader) projectFor(e *hclsyntax.ForExpr) *forProjection {
@@ -627,14 +629,14 @@ func (a *expressionReader) projectFor(e *hclsyntax.ForExpr) *forProjection {
 		return nil
 	}
 	defer func() { a.scope = outer }()
-	result := &forProjection{tuple: e.KeyExpr == nil}
+	result := &forProjection{}
 	// The SDK can evaluate the whole comprehension in module scope, including
 	// Terraform functions that have no implementation in the iterator scope.
 	if e.Range().Filename != decodedTemplateFile && !outer.dependsOn(e) {
 		result.host = func() cty.Value { return a.moduleValue(e) }
 	}
 	if e.KeyExpr != nil {
-		result.groups = map[string][]int{}
+		result.groups = map[string]*forRows{}
 	}
 	for it := coll.ElementIterator(); it.Next(); {
 		k, v := it.Element()
@@ -645,32 +647,42 @@ func (a *expressionReader) projectFor(e *hclsyntax.ForExpr) *forProjection {
 			scope[e.KeyVar] = binding{val: k, source: e.CollExpr, step: sourceStep{index: k, selectKey: true}, outer: outer}
 		}
 		a.scope = scope
+		optional := false
 		if e.CondExpr != nil {
 			cond, err := convert.Convert(a.evaluate(e.CondExpr), cty.Bool)
 			if err != nil || cond.IsMarked() || cond.IsNull() {
 				return nil
 			}
-			if !cond.IsKnown() {
-				if e.KeyExpr != nil {
-					return nil
-				}
-				result.addGap(len(result.elements))
-				continue
-			}
-			if !cond.True() {
+			optional = !cond.IsKnown()
+			if !optional && !cond.True() {
 				continue
 			}
 		}
-		elem := forElement{scope: scope}
+		rows := &result.forRows
 		if e.KeyExpr != nil {
-			key, ok := objectKey(a.evaluate(e.KeyExpr))
-			if !ok || !e.Group && len(result.groups[key]) > 0 {
+			if optional && !e.Group {
 				return nil
 			}
-			result.groups[key] = append(result.groups[key], len(result.elements))
-			elem.key = key
+			// An optional row need not evaluate its key in the actual expression.
+			prior := a.err
+			key, ok := objectKey(a.evaluate(e.KeyExpr))
+			if optional {
+				a.err = prior
+			}
+			if !ok || !e.Group && result.groups[key] != nil {
+				return nil
+			}
+			if result.groups[key] == nil {
+				result.groups[key] = &forRows{}
+			}
+			rows = result.groups[key]
 		}
-		result.elements = append(result.elements, elem)
+		if optional {
+			rows.addGap(len(rows.required))
+			rows.optional = append(rows.optional, scope)
+		} else {
+			rows.required = append(rows.required, scope)
+		}
 	}
 	if outer == nil {
 		if a.projections == nil {
@@ -694,45 +706,53 @@ func (a *expressionReader) readFor(e *hclsyntax.ForExpr, p position, bound bound
 	}
 	outer := a.scope
 	defer func() { a.scope = outer }()
-	result := value{kind: "array", at: origin{Range: e.Range()}, sequenceShape: projection.sequenceShape}
-	if e.KeyExpr != nil {
-		result.kind = "object"
-		result.members = map[string]value{}
+	at := origin{Range: e.Range()}
+	if e.KeyExpr == nil {
+		return a.readRows(e, &projection.forRows, p, nil, bound), true
 	}
-	for i, elem := range projection.elements {
-		a.scope = elem.scope
-		if e.KeyExpr == nil {
-			var source boundValue
-			if projection.fixedIndex(i) {
-				source = bound.child(cty.NumberIntVal(int64(i)))
-			}
-			result.elements = append(result.elements, a.readBound(e.ValExpr, p.element(), source))
+	result := value{kind: "object", at: at, members: map[string]value{}}
+	for _, key := range slices.Sorted(maps.Keys(projection.groups)) {
+		group := projection.groups[key]
+		if len(group.required) == 0 {
+			result.unknownKeys = true
 			continue
 		}
-		key := elem.key
 		child := p.member(key)
 		if child == ignored {
 			continue
 		}
 		source := bound.child(cty.StringVal(key))
+		var item value
 		if e.Group {
-			list := result.members[key]
-			list.kind = "array"
-			list.at = result.at
-			list.elements = append(list.elements, a.readBound(e.ValExpr, child.element(), source.child(cty.NumberIntVal(int64(len(list.elements))))))
-			// More than one input may supply a grouped key.
-			list.keyAt = origin{Range: e.KeyExpr.Range()}
-			if len(projection.groups[key]) == 1 {
-				list.keyAt = a.keyOrigin(e.KeyExpr)
-			}
-			result.members[key] = list
+			item = a.readRows(e, group, child, nil, source)
 		} else {
-			item := a.readBound(e.ValExpr, child, source)
-			item.keyAt = a.keyOrigin(e.KeyExpr)
-			result.members[key] = item
+			a.scope = group.required[0]
+			item = a.readBound(e.ValExpr, child, source)
 		}
+		item.keyAt = origin{Range: e.KeyExpr.Range()}
+		if len(group.required) == 1 && group.firstGap == nil {
+			a.scope = group.required[0]
+			item.keyAt = a.keyOrigin(e.KeyExpr)
+		}
+		result.members[key] = item
 	}
 	return result, true
+}
+
+// A tuple comprehension and each grouped tuple have the same member and
+// position guarantees. Read only mandatory rows in their original scope.
+func (a *expressionReader) readRows(e *hclsyntax.ForExpr, rows *forRows, p position, path []sourceStep, bound boundValue) value {
+	result := value{kind: "array", at: origin{Range: e.Range()}, sequenceShape: rows.sequenceShape}
+	result.tuple = true
+	for i, scope := range rows.required {
+		var source boundValue
+		if rows.fixedIndex(i) {
+			source = bound.child(cty.NumberIntVal(int64(i)))
+		}
+		child, _ := a.readSource(e.ValExpr, p.element(), path, scope, source)
+		result.elements = append(result.elements, child)
+	}
+	return result
 }
 
 func (a *expressionReader) selectFor(e *hclsyntax.ForExpr, p position, keys []sourceStep, bound boundValue) (value, bool) {
@@ -749,47 +769,33 @@ func (a *expressionReader) selectFor(e *hclsyntax.ForExpr, p position, keys []so
 		host = host.child(step.index)
 	}
 	bound = host.or(bound)
-	var i int
-	var ok bool
-	if e.KeyExpr == nil {
-		i, ok = sequenceIndex(keys[0].index, len(projected.elements))
-		if !ok || keys[0].selectKey || !projected.fixedIndex(i) {
+	rows := &projected.forRows
+	if e.KeyExpr != nil {
+		key, known := objectKey(keys[0].index)
+		rows = projected.groups[key]
+		if !known || rows == nil || len(rows.required) == 0 {
 			return value{}, false
 		}
-	} else {
-		k, known := objectKey(keys[0].index)
-		indices := projected.groups[k]
-		if !known || len(indices) == 0 {
-			return value{}, false
-		}
-		i = indices[0]
 		if keys[0].selectKey {
-			if len(keys) != 1 || e.Group && len(indices) != 1 {
+			if len(keys) != 1 || len(rows.required) != 1 || rows.firstGap != nil {
 				return value{}, false
 			}
 			outer := a.scope
-			a.scope = projected.elements[i].scope
+			a.scope = rows.required[0]
 			defer func() { a.scope = outer }()
 			return fromValue(keys[0].index, a.keyOrigin(e.KeyExpr), p), true
 		}
-		if e.Group {
-			if len(keys) == 1 {
-				outer := a.scope
-				defer func() { a.scope = outer }()
-				list := value{kind: "array", at: origin{Range: e.Range()}}
-				for n, j := range indices {
-					a.scope = projected.elements[j].scope
-					list.elements = append(list.elements, a.readBound(e.ValExpr, p.element(), bound.child(cty.NumberIntVal(int64(n)))))
-				}
-				return list, true
-			}
-			j, valid := sequenceIndex(keys[1].index, len(indices))
-			if !valid {
-				return value{}, false
-			}
-			i = indices[j]
-			keys = keys[1:]
+		keys = keys[1:]
+		if !e.Group {
+			return a.readSource(e.ValExpr, p, keys, rows.required[0], bound)
+		}
+		if len(keys) == 0 {
+			return a.readRows(e, rows, p, nil, bound), true
 		}
 	}
-	return a.readSource(e.ValExpr, p, keys[1:], projected.elements[i].scope, bound)
+	i, ok := sequenceIndex(keys[0].index, len(rows.required))
+	if !ok || keys[0].selectKey || !rows.fixedIndex(i) {
+		return value{}, false
+	}
+	return a.readSource(e.ValExpr, p, keys[1:], rows.required[i], bound)
 }
