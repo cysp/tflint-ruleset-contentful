@@ -337,8 +337,8 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 	}
 	switch n := e.(type) {
 	case *hclsyntax.ConditionalExpr:
-		if branch := a.selectedBranch(n, bound); branch != nil {
-			return a.readBound(branch, p, bound)
+		if result, ok := a.readConditional(n, p, nil, bound); ok {
+			return result
 		}
 		if _, project := p.(schemaPosition); project && p != spaceIDAttribute {
 			if arms, ok := a.conditionalArms(n); ok {

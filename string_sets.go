@@ -231,7 +231,7 @@ func (a *expressionReader) setOperandMembers(e hcl.Expression, p position, budge
 		return nil, false
 	}
 	if cond, ok := e.(*hclsyntax.ConditionalExpr); ok {
-		if branch := a.selectedBranch(cond, nil); branch != nil {
+		if branch := a.unchangedBranch(cond); branch != nil {
 			if !a.stableIterationSource(cond.Condition, a.evaluate(cond.Condition).RawEquals) {
 				return nil, false
 			}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -310,9 +311,7 @@ func (a *expressionReader) readReference(e hcl.Expression, p position, keys []so
 		return value{}, false
 	}
 	if conditional, ok := e.(*hclsyntax.ConditionalExpr); ok {
-		if branch := a.selectedBranch(conditional, nil); branch != nil {
-			return a.readSource(branch, p, keys, a.scope, bound)
-		}
+		return a.readConditional(conditional, p, keys, bound)
 	}
 	if f, ok := e.(*hclsyntax.ForExpr); ok {
 		return a.selectFor(f, p, keys, bound)
@@ -432,39 +431,102 @@ func (a *expressionReader) readConversion(c *collectionConversion, call *hclsynt
 		}
 		return value{}, false
 	}
-	elementType := c.output.Type().ElementType()
-	if len(keys) > 0 {
-		if !keys[0].selectKey {
-			member, diags := hcl.Index(c.input, keys[0].index, nil)
-			if diags.HasErrors() || !member.Type().Equals(elementType) {
-				return value{}, false
+	return a.readConverted(arg, c.input, c.output, origin{Range: call.Range()}, p, keys, bound, false)
+}
+
+// After Terraform converts a value, a list/tuple position or object/map key
+// identifies the same input slot. A changed primitive or reordered set must
+// come from the converted result itself.
+func (a *expressionReader) readConverted(source hcl.Expression, input, output cty.Value, at origin, p position, keys []sourceStep, bound boundValue, stored bool) (value, bool) {
+	for _, step := range keys {
+		if !alignedContainers(input, output) {
+			// An unchanged nested collection can have a known source prefix
+			// even when the host cannot determine its length. A stored
+			// selection still needs evidence that the selected value is public.
+			if !input.IsKnown() && !input.IsMarked() && !input.Type().HasDynamicTypes() && input.RawEquals(output) &&
+				(!stored || a.publicSources(source, a.scope, map[string]bool{}, collectionInput)) {
+				return a.readSource(source, p, keys, a.scope, bound)
 			}
+			return value{}, false
 		}
-		return a.readSource(arg, p, keys, a.scope, bound)
+		k := step.index
+		before, inputDiags := hcl.Index(input, k, nil)
+		after, outputDiags := hcl.Index(output, k, nil)
+		if inputDiags.HasErrors() || outputDiags.HasErrors() {
+			return value{}, false
+		}
+		if step.selectKey {
+			return a.readSource(source, p, keys, a.scope, bound)
+		}
+		name, _ := objectKey(k)
+		at = at.child(name)
+		input, output = before, after
 	}
-	result := a.readBound(arg, p, bound)
-	at := origin{Range: call.Range()}
-	for it := c.input.ElementIterator(); it.Next(); {
-		k, member := it.Element()
-		if member.Type().Equals(elementType) {
-			continue
-		}
-		key, _ := objectKey(k)
-		converted := c.output.Index(k)
-		switch result.kind {
-		case "array":
-			if i, ok := sequenceIndex(k, len(result.elements)); ok {
-				result.elements[i] = fromValue(converted, at.child(key), p.element())
-			}
-		case "object":
-			if pos := p.member(key); pos != ignored {
-				v := fromValue(converted, at.child(key), pos)
-				v.keyAt = result.members[key].keyAt
-				result.members[key] = v
-			}
-		}
+	if stored && output.IsMarked() || !input.Type().Equals(output.Type()) && !alignedContainers(input, output) {
+		return fromValue(output, at, p), true
+	}
+	traced, ok := a.readSource(source, p, keys, a.scope, bound)
+	if !ok {
+		return value{}, false
+	}
+	result := convertedEvidence(input, output, traced, at, p)
+	// A conditional supplies a stored result. An explicit tolist/tomap
+	// instead supplies its authored argument: native jsonencode can retain
+	// public siblings there even when a different term is protected.
+	if stored {
+		result = preserveStoredMarks(output, result)
 	}
 	return result, true
+}
+
+func alignedContainers(in, out cty.Value) bool {
+	if in.IsMarked() || out.IsMarked() || !in.IsKnown() || !out.IsKnown() || in.IsNull() || out.IsNull() {
+		return false
+	}
+	s, t := in.Type(), out.Type()
+	return (s.IsTupleType() || s.IsListType()) && (t.IsTupleType() || t.IsListType()) && in.LengthInt() == out.LengthInt() ||
+		(s.IsMapType() || s.IsObjectType()) && (t.IsMapType() || t.IsObjectType())
+}
+
+func convertedEvidence(input, output cty.Value, traced value, at origin, p position) value {
+	if input.Type().Equals(output.Type()) {
+		return traced
+	}
+	if alignedContainers(input, output) {
+		switch {
+		case traced.kind == "array" && !traced.set && (output.Type().IsTupleType() || output.Type().IsListType()) &&
+			traced.firstGap == nil && len(traced.elements) == output.LengthInt():
+			traced.elements = slices.Clone(traced.elements)
+			traced.tuple = output.Type().IsTupleType()
+			for i, child := range traced.elements {
+				k := cty.NumberIntVal(int64(i))
+				traced.elements[i] = convertedEvidence(input.Index(k), output.Index(k), child, at.child(strconv.Itoa(i)), p.element())
+			}
+			return traced
+		case traced.kind == "object" && (output.Type().IsMapType() || output.Type().IsObjectType()):
+			members := make(map[string]value)
+			for it := output.ElementIterator(); it.Next(); {
+				k, v := it.Element()
+				name := k.AsString()
+				child := p.member(name)
+				if child == ignored {
+					continue
+				}
+				original, diag := hcl.Index(input, k, nil)
+				source, ok := traced.members[name]
+				if diag.HasErrors() || !ok {
+					members[name] = fromValue(v, at.child(name), child)
+				} else {
+					converted := convertedEvidence(original, v, source, at.child(name), child)
+					converted.keyAt = source.keyAt
+					members[name] = converted
+				}
+			}
+			traced.members = members
+			return traced
+		}
+	}
+	return fromValue(output, at, p)
 }
 
 func (a *expressionReader) collectionConversion(call *hclsyntax.FunctionCallExpr) *collectionConversion {
@@ -642,7 +704,11 @@ func (a *expressionReader) readMerge(call *hclsyntax.FunctionCallExpr, p positio
 }
 
 func (a *expressionReader) branch(e *hclsyntax.ConditionalExpr) hcl.Expression {
-	test, err := convert.Convert(a.evaluate(e.Condition), cty.Bool)
+	return selectedArm(e, a.evaluate(e.Condition))
+}
+
+func selectedArm(e *hclsyntax.ConditionalExpr, condition cty.Value) hcl.Expression {
+	test, err := convert.Convert(condition, cty.Bool)
 	if err != nil || test.IsMarked() || !test.IsKnown() || test.IsNull() {
 		return nil
 	}
@@ -652,17 +718,64 @@ func (a *expressionReader) branch(e *hclsyntax.ConditionalExpr) hcl.Expression {
 	return e.FalseResult
 }
 
-func (a *expressionReader) selectedBranch(e *hclsyntax.ConditionalExpr, bound boundValue) hcl.Expression {
+// HCL can mark the entire conditional from either arm and can convert the
+// selected arm to a different type. The evaluated result owns both decisions.
+func (a *expressionReader) selectedValues(e *hclsyntax.ConditionalExpr, bound boundValue) (hcl.Expression, cty.Value, cty.Value) {
 	branch := a.branch(e)
-	if branch == nil {
-		return nil
+	if branch != nil {
+		result := a.effective(e, bound)
+		if !result.IsMarked() {
+			return branch, a.evaluate(branch), result
+		}
 	}
-	// HCL may convert the selected value when unifying the arms.
-	result := a.effective(e, bound)
-	if !result.IsMarked() && result.Type().Equals(a.evaluate(branch).Type()) {
+	return nil, cty.NilVal, cty.NilVal
+}
+
+func (a *expressionReader) unchangedBranch(e *hclsyntax.ConditionalExpr) hcl.Expression {
+	branch, input, output := a.selectedValues(e, nil)
+	if branch != nil && input.Type().Equals(output.Type()) {
 		return branch
 	}
 	return nil
+}
+
+func (a *expressionReader) readConditional(e *hclsyntax.ConditionalExpr, p position, keys []sourceStep, bound boundValue) (value, bool) {
+	var whole boundValue
+	if len(keys) == 0 {
+		whole = bound
+	}
+	branch, input, output := a.selectedValues(e, whole)
+	if branch == nil {
+		return value{}, false
+	}
+	// A partially evaluated condition can look settled until binding an
+	// input exposes a conversion error or changes which try argument wins.
+	// A stronger set predicate may already have proved an unknown host result.
+	unchanged := input.Type().Equals(output.Type())
+	// A scoped placeholder can make a surrounding operation look known even
+	// when the real host call fails. Only an independently bound, public
+	// result can supply this selection.
+	if !unchanged && a.scope.dependsOn(e.Condition) && !implementedIterationCalls(e.Condition) {
+		at := origin{Range: e.Range()}
+		if bound != nil && a.publicSources(e, a.scope, map[string]bool{}, collectionInput) {
+			if v := bound(); v != cty.NilVal {
+				return fromValue(v, at, p), true
+			}
+		}
+		return value{at: at}, true
+	}
+	if !unchanged || a.hasScopedDecision(e.Condition, a.scope) {
+		if observed := a.ordinaryValue(e.Condition); observed.IsKnown() && !a.stableIterationSource(e.Condition, observed.RawEquals) {
+			return value{at: origin{Range: e.Range()}}, true
+		}
+	}
+	if unchanged {
+		return a.readSource(branch, p, keys, a.scope, bound)
+	}
+	if !alignedContainers(input, output) {
+		return value{}, false
+	}
+	return a.readConverted(branch, input, output, origin{Range: e.Range()}, p, keys, bound, true)
 }
 
 // Project the iteration once, keeping the lexical scope of each output. Both

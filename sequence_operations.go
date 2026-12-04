@@ -87,7 +87,7 @@ func (a *expressionReader) readSetConversion(call *hclsyntax.FunctionCallExpr, h
 		// selects an arm. Terraform promotes those marks to the entire set.
 		var source hcl.Expression = arg
 		if c, ok := unwrapExpression(arg).(*hclsyntax.ConditionalExpr); ok {
-			if branch := a.selectedBranch(c, nil); branch != nil {
+			if branch := a.unchangedBranch(c); branch != nil {
 				source = branch
 			}
 		}
