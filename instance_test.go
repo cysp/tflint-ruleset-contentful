@@ -418,13 +418,13 @@ locals {
 		source := resource(`for_each = toset(["article", "author"])`, `[merge(local.rich_field, {
     validations = concat(
       [jsonencode({enabledMarks = ["bold"]})],
-      [jsonencode({enabledMarks = [startswith(each.key, "art") ? "concatMark" : "italic"]})],
+      [jsonencode({enabledMarks = [strcontains(each.key, "art") ? "concatMark" : "italic"]})],
     )
   })]`)
 		writeFile(t, path, source)
 		command(t, root, 0, "terraform", "validate")
 		lintSpans(t, root, "models.tf", source, map[string]string{
-			`unknown enabledMarks value "concatMark"`: `startswith(each.key, "art") ? "concatMark" : "italic"`,
+			`unknown enabledMarks value "concatMark"`: `strcontains(each.key, "art") ? "concatMark" : "italic"`,
 		})
 		writeFile(t, path, replaceOnce(t, source, "concatMark", "italic"))
 		lint(t, root)
@@ -433,13 +433,13 @@ locals {
 	t.Run("host values in projected instance members", func(t *testing.T) {
 		root := fixture(t)
 		path := filepath.Join(root, "models.tf")
-		source := resource(`for_each = {for id in ["article", "author"] : id => startswith(id, "art") ? "projectedMark" : "italic"}`, `[merge(local.rich_field, {
+		source := resource(`for_each = {for id in ["article", "author"] : id => strcontains(id, "art") ? "projectedMark" : "italic"}`, `[merge(local.rich_field, {
     validations = [jsonencode({enabledMarks = [var.mark, each.value]})]
   })]`)
 		writeFile(t, path, source)
 		command(t, root, 0, "terraform", "validate")
 		lintSpans(t, root, "models.tf", source, map[string]string{
-			`unknown enabledMarks value "projectedMark"`: `startswith(id, "art") ? "projectedMark" : "italic"`,
+			`unknown enabledMarks value "projectedMark"`: `strcontains(id, "art") ? "projectedMark" : "italic"`,
 		})
 		writeFile(t, path, replaceOnce(t, source, "projectedMark", "italic"))
 		lint(t, root)

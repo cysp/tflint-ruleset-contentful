@@ -170,7 +170,7 @@ variable "defaults" {}
 	t.Run("host computed member of an opaque collection", func(t *testing.T) {
 		root := fixture(t)
 		path := filepath.Join(root, "models.tf")
-		source := resource(`for_each = {for id in ["article"] : id => compact([startswith(id, "art") ? "opaqueTypo" : "italic"])}`, `[merge(local.rich_field, {
+		source := resource(`for_each = {for id in ["article"] : id => compact([strcontains(id, "art") ? "opaqueTypo" : "italic"])}`, `[merge(local.rich_field, {
 			validations=[jsonencode({enabledMarks=[var.mark,each.value[0]]})]
 		})]`)
 		writeFile(t, path, source)
