@@ -108,7 +108,10 @@ func (a *expressionReader) readSequenceCall(e hcl.Expression, p position, bound 
 	name := strings.TrimPrefix(expr.Name, "core::")
 	call := nativeCall(expr, name)
 	if call == nil {
-		return value{}, false
+		if name != "concat" {
+			return value{}, false
+		}
+		call = expr
 	}
 	// A shared local can be indexed by every resource instance. Reuse its
 	// projection only when it is independent of iterator and host bindings.

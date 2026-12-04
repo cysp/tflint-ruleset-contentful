@@ -147,6 +147,10 @@ locals {
   bad = jsonencode({size={min=8,max=2}, message=var.note})
   good = jsonencode({size={min=2,max=8}})
   rules_by_key = {z=local.good, a=local.bad}
+  parts = [var.pick ? [local.good] : [], [local.bad]]
+  choices = [tolist([false]), var.pick ? tolist(["valid"]) : tolist([])]
+  empty = []
+  invalid_parts = [[local.bad], null]
 }
 `
 	for _, tc := range []struct {
@@ -162,6 +166,16 @@ locals {
 		{"values protected key", "values({(sensitive(var.note))=local.bad})", false},
 		{"values protected sibling", "values({a=local.bad, z=sensitive(local.bad)})", true},
 		{"values protected member", "values({a=local.good, z=sensitive(local.bad)})", false},
+		{"expanded concat", "concat(local.parts...)", true},
+		{"expanded concat with leading argument", "concat([local.good], local.parts...)", true},
+		{"empty expansion with leading argument", "concat([local.bad], local.empty...)", true},
+		{"empty protected expansion", "concat([local.bad], sensitive(local.empty)...)", true},
+		{"expanded element coercion", "[jsonencode({in=concat(local.choices...)})]", false},
+		{"expanded invalid operand", "try(concat(local.invalid_parts...), [local.good])", false},
+		{"expanded concat optional first", "[concat(local.parts...)[0]]", false},
+		{"expanded protected arguments", "concat(sensitive(local.parts)...)", false},
+		{"nested expanded protected arguments", "concat([local.bad], concat(sensitive(local.parts)...))", false},
+		{"expanded unknown arguments", "concat((var.pick ? [[local.bad]] : [[local.good]])...)", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := fixture(t)
