@@ -117,6 +117,24 @@ func (a *expressionReader) hasDecision(e hcl.Expression) bool {
 	return result
 }
 
+// A successful value can change when a caught error appears after binding an
+// input. Iterator references may inherit a caught decision from their source.
+func (a *expressionReader) hasScopedDecision(e hcl.Expression, scope iterationScope) bool {
+	if a.hasDecision(e) {
+		return true
+	}
+	for _, ref := range e.Variables() {
+		if _, bound := scope[ref.RootName()]; !bound {
+			continue
+		}
+		source, outer := a.referenceSource(ref, scope)
+		if source == nil || a.hasScopedDecision(source, outer) {
+			return true
+		}
+	}
+	return false
+}
+
 func containsCall(e hcl.Expression, names ...string) bool {
 	found := false
 	visitFunctionCalls(e, func(call *hclsyntax.FunctionCallExpr) {

@@ -32,7 +32,15 @@ func (a *expressionReader) iterationInputs(expr hcl.Expression, scope iterationS
 
 func (a *expressionReader) collectIterationInputs(expr hcl.Expression, scope iterationScope, memo map[hcl.Expression]*sampledLocal) *iterationInputs {
 	inputs := &iterationInputs{}
-	for _, ref := range expr.Variables() {
+	refs := expr.Variables()
+	if len(refs) == 0 {
+		return inputs
+	}
+	fixed := a.fixedInputs(expr, scope)
+	for _, ref := range refs {
+		if fixed[ref.SourceRange()] {
+			continue
+		}
 		if b, ok := scope[ref.RootName()]; ok {
 			if !a.stableBinding(ref, scope, b) {
 				return nil
@@ -73,7 +81,14 @@ func (a *expressionReader) collectIterationInputs(expr hcl.Expression, scope ite
 			}
 			continue
 		}
-		if ref.RootName() != "var" || expr.Range().Filename == decodedTemplateFile {
+		if expr.Range().Filename == decodedTemplateFile {
+			return nil
+		}
+		// Path and workspace values come from the active Terraform context
+		// independently of any unresolved root input.
+		switch ref.RootName() {
+		case "var", "path", "terraform":
+		default:
 			return nil
 		}
 		v := a.hostValue(&hclsyntax.ScopeTraversalExpr{Traversal: ref, SrcRange: ref.SourceRange()})
@@ -81,7 +96,7 @@ func (a *expressionReader) collectIterationInputs(expr hcl.Expression, scope ite
 			continue
 		}
 		decl := a.rootVars[attr.Name]
-		if len(ref) != 2 || v.Type() != cty.Bool || v.IsMarked() || decl.protection != publicInput ||
+		if ref.RootName() != "var" || len(ref) != 2 || v.Type() != cty.Bool || v.IsMarked() || decl.protection != publicInput ||
 			!inputs.acceptVariable(attr.Name, v.Range().CouldBeNull() && !decl.nonNull) {
 			return nil
 		}
