@@ -659,10 +659,48 @@ func (a *expressionReader) selectedBranch(e *hclsyntax.ConditionalExpr, bound bo
 	}
 	// HCL may convert the selected value when unifying the arms.
 	result := a.effective(e, bound)
-	if !result.IsMarked() && result.Type().Equals(a.evaluate(branch).Type()) {
+	if result.IsMarked() {
+		return nil
+	}
+	source := a.evaluate(branch)
+	if !result.Type().Equals(source.Type()) {
+		return nil
+	}
+	// An instance-scoped guard can treat a host-only call as successful.
+	// For module-scoped arms the host can independently evaluate both
+	// sources. Trace the other arm only when its complete public value
+	// matches the expanded attribute and the original choice does not.
+	if bound == nil || !a.scope.dependsOn(e.Condition) || !result.IsWhollyKnown() || source.RawEquals(result) ||
+		a.scope.dependsOn(e.TrueResult) || a.scope.dependsOn(e.FalseResult) {
 		return branch
 	}
-	return nil
+	observed := bound()
+	if observed == cty.NilVal || !observed.RawEquals(result) {
+		return branch
+	}
+	prior := a.err
+	defer func() { a.err = prior }() // An unselected arm may fail.
+	if !a.publicSources(e, a.scope, map[string]bool{}, collectionInput) || !a.repeatableInputs(e) {
+		return branch
+	}
+	inputs := a.iterationInputs(e.Condition, a.scope)
+	if inputs == nil || inputs.boolean != "" {
+		return branch
+	}
+	other := e.TrueResult
+	if branch == other {
+		other = e.FalseResult
+	}
+	v := a.moduleValue(other)
+	if a.err == nil {
+		if v.RawEquals(observed) {
+			return other
+		}
+		if converted, err := convert.Convert(v, observed.Type()); err == nil && converted.RawEquals(observed) {
+			return nil // Preserve HCL's conversion in the observed value.
+		}
+	}
+	return branch
 }
 
 // Project the iteration once, keeping the lexical scope of each output. Both
