@@ -203,6 +203,31 @@ func (p schemaPosition) member(key string) position {
 	return jsonValue
 }
 
+// values() copies each map or object member to a sequence element without
+// converting it. Read every member at the consuming element's schema position.
+type valuesPosition struct{ position }
+
+func (p valuesPosition) member(string) position { return p.element() }
+
+func (a *expressionReader) readValues(call *hclsyntax.FunctionCallExpr, p position, bound boundValue) (value, bool) {
+	if len(call.Args) != 1 {
+		return value{}, false
+	}
+	host := a.effective(call, bound)
+	if !host.IsKnown() || host.IsNull() || host.IsMarked() || host.IsWhollyKnown() {
+		return value{}, false
+	}
+	input := a.read(call.Args[0], valuesPosition{p})
+	if input.kind != "object" || input.unknownKeys || len(input.members) != host.LengthInt() {
+		return value{}, false
+	}
+	result := value{kind: "array", at: origin{Range: call.Range()}, tuple: host.Type().IsTupleType()}
+	for _, key := range input.keys() {
+		result.elements = append(result.elements, input.placedMember(key))
+	}
+	return supplementSequence(host, result, p), true
+}
+
 func (a *expressionReader) evaluate(e hcl.Expression) cty.Value {
 	// JSON syntax with a nil evaluation context treats templates as literal
 	// text. A non-nil empty context evaluates constant templates correctly.
