@@ -49,6 +49,64 @@ locals {
 			lint(t, root)
 		})
 	}
+	t.Run("flatten stored validation lists", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		const definitions = `
+locals {
+  private_rule = sensitive(jsonencode({size={min=9,max=2}}))
+  public_rule  = jsonencode({size={min=8,max=3}, message=var.mark})
+  rows = [[local.private_rule], [local.public_rule]]
+  groups = {for row in local.rows : "s" => row...}
+}
+`
+		template := readFile(t, path) + definitions
+		for _, operand := range []string{"local.rows", "local.groups.s", "[[local.private_rule], [local.public_rule]]"} {
+			t.Run(operand, func(t *testing.T) {
+				source := replaceOnce(t, template, rules, "flatten("+operand+")")
+				writeFile(t, path, source)
+				command(t, root, 0, "terraform", "validate")
+				lintSpans(t, root, "main.tf", source, map[string]string{"size.max must be at least min": "3"})
+				writeFile(t, path, replaceOnce(t, source, "min=8,max=3", "min=1,max=3"))
+				lint(t, root)
+			})
+		}
+		t.Run("protected nested collection", func(t *testing.T) {
+			source := replaceOnce(t, template, rules, "flatten(local.rows)")
+			source = replaceOnce(t, source, "[local.private_rule],", "sensitive([local.private_rule]),")
+			writeFile(t, path, source)
+			lint(t, root)
+			t.Setenv("TF_VAR_mark", "italic")
+			lint(t, root)
+		})
+		t.Run("field context follows each consumer", func(t *testing.T) {
+			source := replaceOnce(t, template, "size={min=8,max=3}", "range={min=8}")
+			writeFile(t, path, source)
+			const fields = `resource "contentful_content_type" "article" {
+  fields=[
+    {id="one",name="One",type="Symbol",required=true,localized=false,validations=flatten(local.rows)},
+    {id="two",name="Two",type="Symbol",required=true,localized=false,validations=flatten(local.rows)},
+  ]
+}
+`
+			override := filepath.Join(root, "override.tf")
+			writeFile(t, override, fields)
+			const msg = "range does not apply to Symbol"
+			found := lint(t, root, msg, msg)
+			for _, issue := range found {
+				checkSpan(t, issue.Range, "override.tf", fields, "local.rows")
+			}
+			if found[0].Range == found[1].Range {
+				t.Fatal("expected distinct consumer locations")
+			}
+			writeFile(t, override, replaceOnce(t, fields, `name="One",type="Symbol"`, `name="One",type="Number"`))
+			if issue := lint(t, root, msg)[0]; issue.Range.Start.Line != 4 {
+				t.Fatalf("unexpected remaining location: %+v", issue.Range)
+			}
+			writeFile(t, override, strings.ReplaceAll(fields, `type="Symbol"`, `type="Number"`))
+			lint(t, root)
+		})
+	})
 	t.Run("filters retain the provider's converted element", func(t *testing.T) {
 		for _, op := range []string{"compact", "distinct"} {
 			t.Run(op, func(t *testing.T) {
