@@ -289,10 +289,12 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 	if result, ok := a.readReference(e, p, nil, bound); ok {
 		// A scalar used in a comparison can carry two independent repair
 		// sites: the expression using it and the source for this iteration.
-		// A whole collection keeps the placements of its authored children.
+		// An encoded validation is also a single Terraform string, even when
+		// its decoded value is an object. Other collections keep their
+		// children's individual placements.
 		if !a.scope.dependsOn(e) {
 			result.use = &at
-		} else if result.kind == "number" || result.kind == "string" || result.kind == "boolean" {
+		} else if p == encodedRule || result.kind == "number" || result.kind == "string" || result.kind == "boolean" {
 			source := result.placement(result.at)
 			if source.Range != at.Range {
 				if a.childModule {
