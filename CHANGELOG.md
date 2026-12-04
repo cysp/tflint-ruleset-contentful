@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.6](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.5...v0.2.6) (2026-12-04)
+
+
+### Bug fixes
+
+* evaluate string prefixes in Terraform iteration scope ([e35278a](https://github.com/cysp/tflint-ruleset-contentful/commit/e35278ab23406e23c38e0152bf41206dc91a7a46))
+* preserve protection on iterated validation strings ([36b9686](https://github.com/cysp/tflint-ruleset-contentful/commit/36b968622b493ab8a259739546d98045ae63316a))
+* preserve public collection operands through host functions ([b8e772b](https://github.com/cysp/tflint-ruleset-contentful/commit/b8e772b0090543f719bb919572a5c99283d557f6))
+* retain guaranteed members of public string set operations ([da1eeda](https://github.com/cysp/tflint-ruleset-contentful/commit/da1eeda0460cb99523ecab9e5b4d7968d1328546))
+
 ## [0.2.5](https://github.com/cysp/tflint-ruleset-contentful/compare/v0.2.4...v0.2.5) (2026-12-04)
 
 

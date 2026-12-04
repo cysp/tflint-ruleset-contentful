@@ -16,7 +16,7 @@ To install the ruleset, add the following to `.tflint.hcl`, then run `tflint --i
 plugin "contentful" {
   enabled   = true
   source    = "github.com/cysp/tflint-ruleset-contentful"
-  version   = "0.2.5" # x-release-please-version
+  version   = "0.2.6" # x-release-please-version
   signature = "attestation"
 }
 ```
