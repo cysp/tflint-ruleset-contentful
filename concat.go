@@ -15,18 +15,34 @@ import (
 // element retains its type. Keep its argument range for caller-supplied lists.
 func (a *expressionReader) readConcat(call *hclsyntax.FunctionCallExpr, p position, bound boundValue) value {
 	at := origin{Range: call.Range()}
-	args := make([]cty.Value, len(call.Args))
+	args := make([]cty.Value, 0, len(call.Args))
+	for i, expr := range call.Args {
+		v := a.evaluate(expr)
+		if call.ExpandFinal && i == len(call.Args)-1 {
+			// HCL expands a known collection and transfers its marks to the
+			// arguments. An empty expansion transfers no marks.
+			raw, marks := v.Unmark()
+			if len(marks) != 0 && (!raw.IsKnown() || !raw.IsNull() && raw.CanIterateElements() && raw.ElementIterator().Next()) {
+				return value{at: at, marked: true}
+			}
+			if !raw.IsKnown() || raw.IsNull() || !raw.Type().IsTupleType() && !raw.Type().IsListType() {
+				return a.readEvaluated(call, p, bound)
+			}
+			args = append(args, raw.AsValueSlice()...)
+		} else {
+			args = append(args, v)
+		}
+	}
 	allKnown := true
-	for i, arg := range call.Args {
-		args[i] = a.evaluate(arg)
-		if args[i].IsMarked() {
+	for _, arg := range args {
+		if arg.IsMarked() {
 			return value{at: at, marked: true}
 		}
-		typ := args[i].Type()
-		if args[i].IsNull() || !typ.IsTupleType() && !typ.IsListType() && typ != cty.DynamicPseudoType {
+		typ := arg.Type()
+		if arg.IsNull() || !typ.IsTupleType() && !typ.IsListType() && typ != cty.DynamicPseudoType {
 			return a.readEvaluated(call, p, bound)
 		}
-		allKnown = allKnown && args[i].IsKnown()
+		allKnown = allKnown && arg.IsKnown()
 	}
 	target, err := stdlib.ConcatFunc.ReturnTypeForValues(args)
 	if err != nil {
@@ -57,7 +73,8 @@ func (a *expressionReader) readConcat(call *hclsyntax.FunctionCallExpr, p positi
 	list := value{kind: "array", at: at}
 	hasTuple, unresolvedType := false, false
 	for i, arg := range args {
-		source := origin{Range: call.Args[i].Range()}
+		expr, expanded := concatArgument(call, i)
+		source := origin{Range: expr.Range()}
 		start, positioned := len(list.elements), list.firstGap == nil
 		if offsets != nil {
 			start, positioned = offsets[i].fixed()
@@ -66,7 +83,14 @@ func (a *expressionReader) readConcat(call *hclsyntax.FunctionCallExpr, p positi
 		if positioned && arg.IsKnown() {
 			binding = bound.slice(start, start+arg.LengthInt())
 		}
-		input := a.readBound(call.Args[i], p, binding)
+		var input value
+		if expanded >= 0 {
+			source = source.child(strconv.Itoa(expanded))
+			steps := []sourceStep{{index: cty.NumberIntVal(int64(expanded))}}
+			input, _ = a.readSource(expr, p, steps, a.scope, binding)
+		} else {
+			input = a.readBound(expr, p, binding)
+		}
 		if input.marked {
 			return value{at: at, marked: true}
 		}
@@ -101,6 +125,16 @@ func (a *expressionReader) readConcat(call *hclsyntax.FunctionCallExpr, p positi
 	}
 	list.tuple = !target.IsListType()
 	return list
+}
+
+// The expanded collection has a single source expression regardless of how
+// many arguments it supplied. Its members keep their original lexical scope.
+func concatArgument(call *hclsyntax.FunctionCallExpr, i int) (hcl.Expression, int) {
+	last := len(call.Args) - 1
+	if call.ExpandFinal && i >= last {
+		return call.Args[last], i - last
+	}
+	return call.Args[i], -1
 }
 
 func concatElements(arg, converted cty.Value, input value, source origin, p position) value {
@@ -205,7 +239,12 @@ func concatOffsets(call *hclsyntax.FunctionCallExpr, args []cty.Value, total int
 	left := concatOffset{}
 	for i, arg := range args {
 		offsets[i] = left
-		length := concatLength(call.Args[i], arg)
+		expr, expanded := concatArgument(call, i)
+		if expanded >= 0 {
+			// The outer collection's syntax says nothing about this slot's length.
+			expr = nil
+		}
+		length := concatLength(expr, arg)
 		lengths[i] = length
 		// Saturate before adding an unbounded length (math.MaxInt).
 		left.lo = min(total+1, left.lo+min(total+1, length.lo))
