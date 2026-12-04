@@ -287,10 +287,21 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 		}
 	}
 	if result, ok := a.readReference(e, p, nil, bound); ok {
-		// Iterator references transport a different authored source on each
-		// iteration. Keep its placement when the same reference is reused.
+		// A scalar used in a comparison can carry two independent repair
+		// sites: the expression using it and the source for this iteration.
+		// A whole collection keeps the placements of its authored children.
 		if !a.scope.dependsOn(e) {
 			result.use = &at
+		} else if result.kind == "number" || result.kind == "string" || result.kind == "boolean" {
+			source := result.placement(result.at)
+			if source.Range != at.Range {
+				if a.childModule {
+					// TFLint maps the supplying expression to the caller's argument.
+					at, source = source, at
+				}
+				at.source = &source
+				result.use = &at
+			}
 		}
 		return result
 	}
