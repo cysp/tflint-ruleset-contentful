@@ -80,7 +80,19 @@ func (d *diagnostics) report(at origin, format string, args ...any) {
 	}
 }
 
+func (a *diagnostics) checkFields(fields value, spaceID func() string) {
+	if a.wholeChoice(fields, func(d *diagnostics, v value) { d.checkFields(v, spaceID) }) {
+		return
+	}
+	for i := range fields.elements {
+		a.checkField(fields.placedElement(i), spaceID)
+	}
+}
+
 func (a *diagnostics) checkField(field value, spaceID func() string) {
+	if a.fieldChoice(field, func(d *diagnostics, v value) { d.checkField(v, spaceID) }) {
+		return
+	}
 	context := fieldContext{typ: field.get("type").str, link: field.get("link_type").str}
 	rules := field.get("validations")
 	a.validationList(rules, context, "")
@@ -89,15 +101,25 @@ func (a *diagnostics) checkField(field value, spaceID func() string) {
 		a.checkResourceNodes(field.placedMember("validations"), spaceID)
 	}
 	if context.typ == "" || context.typ == "Array" {
-		items := field.get("items")
-		itemContext := fieldContext{typ: items.get("type").str, link: items.get("link_type").str, item: true}
-		a.validationList(items.get("validations"), itemContext, "")
+		a.checkItems(field.get("items"))
 	}
+}
+
+func (a *diagnostics) checkItems(items value) {
+	if a.fieldChoice(items, (*diagnostics).checkItems) {
+		return
+	}
+	context := fieldContext{typ: items.get("type").str, link: items.get("link_type").str, item: true}
+	a.validationList(items.get("validations"), context, "")
 }
 
 // Unknown rules can supply a missing node. They cannot make a known local
 // source eligible for a node that is already explicitly enabled.
 func (a *diagnostics) checkResourceNodes(rules value, spaceID func() string) {
+	a.checkChoices(rules, func(d *diagnostics, v value) { d.resourceNodes(v, spaceID) })
+}
+
+func (a *diagnostics) resourceNodes(rules value, spaceID func() string) {
 	configured := map[string][]value{}
 	complete := rules.firstGap == nil
 	var enabled []value
@@ -222,6 +244,10 @@ func (c fieldContext) String() string {
 }
 
 func (a *diagnostics) validation(v value, c fieldContext, node string) {
+	a.checkChoices(v, func(d *diagnostics, v value) { d.checkValidation(v, c, node) })
+}
+
+func (a *diagnostics) checkValidation(v value, c fieldContext, node string) {
 	switch v.kind {
 	case "malformed JSON":
 		a.report(v.at, "validation must contain valid JSON")
@@ -270,6 +296,9 @@ func (a *diagnostics) validation(v value, c fieldContext, node string) {
 }
 
 func (a *diagnostics) validationList(rules value, c fieldContext, node string) {
+	if a.wholeChoice(rules, func(d *diagnostics, v value) { d.validationList(v, c, node) }) {
+		return
+	}
 	for i := range rules.elements {
 		a.validation(rules.placedElement(i), c, node)
 	}

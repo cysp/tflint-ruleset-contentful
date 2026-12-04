@@ -81,9 +81,7 @@ func (r *validationRule) Check(runner tflint.Runner) error {
 				return reader.readBound(space.Expr, spaceIDAttribute, bindings.attribute(resource, space, instance.index)).str
 			})
 			var instanceFindings diagnostics
-			for i := range list.elements {
-				instanceFindings.checkField(list.placedElement(i), spaceID)
-			}
+			instanceFindings.checkFields(list, spaceID)
 			for _, finding := range instanceFindings {
 				if !seen[finding] {
 					seen[finding] = true
