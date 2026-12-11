@@ -3,8 +3,6 @@ package main
 import (
 	"encoding/json/jsontext"
 	"strconv"
-
-	"github.com/zclconf/go-cty/cty"
 )
 
 // Decode the authored JSON directly into the same validation shape as HCL,
@@ -21,7 +19,7 @@ func (v *value) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 		v.kind = "boolean"
 	case '"':
 		v.kind = "string"
-		v.str = cty.NormalizeString(t.String())
+		v.str = t.String()
 	case '0':
 		v.kind = "number"
 		v.literal = parseDecimal(t.String())
