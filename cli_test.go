@@ -238,6 +238,25 @@ func TestTFLint(t *testing.T) {
 		lint(t, root)
 	})
 
+	t.Run("converted validation elements", func(t *testing.T) {
+		root := fixture(t)
+		main := filepath.Join(root, "main.tf")
+		control := readFile(t, main)
+		source := replaceOnce(t, control, "validations = local.rules", "validations = [true]")
+		source = replaceOnce(t, source, `["{\"linkMimetypeGroup\":[\"message\"]}"]`, "[42]")
+		writeFile(t, main, source)
+		validation := command(t, root, 1, "terraform", "validate", "-json")
+		if strings.Count(string(validation), "Invalid Content Type JSON object") != 2 {
+			t.Fatalf("expected the provider to reject both JSON scalars: %s", validation)
+		}
+		lintSpans(t, root, "main.tf", source, map[string]string{
+			"validation must be object (got boolean)": "true",
+			"validation must be object (got number)":  "42",
+		})
+		writeFile(t, main, control)
+		lint(t, root)
+	})
+
 	t.Run("module validation lists", testModuleValidationLists)
 	t.Run("sensitivity round trip", testSensitivityRoundTrip)
 	t.Run("partial sequences", testPartialSequences)
