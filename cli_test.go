@@ -255,6 +255,7 @@ func TestTFLint(t *testing.T) {
 	t.Run("singleton set", testSingletonSet)
 	t.Run("sequence operations", testSequenceOperations)
 	t.Run("partial JSON sequences", testPartialJSONSequences)
+	t.Run("provisional collection types", testProvisionalCollectionTypes)
 	t.Run("conditional agreement", testConditionalAgreement)
 	t.Run("conditional selector contexts", testConditionalSelectorContexts)
 	t.Run("validation use sites", testValidationUseSites)

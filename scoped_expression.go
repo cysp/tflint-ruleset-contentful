@@ -418,6 +418,7 @@ func (a *expressionReader) keyOrigin(e hcl.Expression) origin {
 // coalesce elements, so only unique, unchanged strings identify input positions.
 type collectionConversion struct {
 	input, output cty.Value
+	widened       cty.Value // alternative conversion with unresolved dynamic members typed as strings
 	setPositions  map[string]int64
 }
 
@@ -435,6 +436,11 @@ func (a *expressionReader) readConversion(c *collectionConversion, call *hclsynt
 	elementType := c.output.Type().ElementType()
 	if len(keys) > 0 {
 		if !keys[0].selectKey {
+			// Only JSON preserves the distinction between 1 and "1". The
+			// provider converts space IDs and encoded validation entries to strings.
+			if p == jsonValue && c.changesSelectedPrimitive(keys) {
+				return value{at: origin{Range: call.Range()}}, true
+			}
 			member, diags := hcl.Index(c.input, keys[0].index, nil)
 			if diags.HasErrors() || !member.Type().Equals(elementType) {
 				return value{}, false
@@ -502,11 +508,13 @@ func traceConversion(name string, input, output cty.Value) *collectionConversion
 		if !source.IsMapType() && !source.IsObjectType() || !target.IsMapType() {
 			return nil
 		}
+		projection.widened = widenedConversion(input, cty.Map(cty.DynamicPseudoType))
 		return projection
 	case "tolist":
 		if !source.IsTupleType() && !source.IsListType() || !target.IsListType() {
 			return nil
 		}
+		projection.widened = widenedConversion(input, cty.List(cty.DynamicPseudoType))
 		return projection
 	}
 	if !source.IsTupleType() && !source.IsListType() || !target.Equals(cty.Set(cty.String)) {
