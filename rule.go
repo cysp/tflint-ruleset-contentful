@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/gohcl"
 	tfaddr "github.com/hashicorp/terraform-registry-address"
 	"github.com/terraform-linters/tflint-plugin-sdk/hclext"
 	"github.com/terraform-linters/tflint-plugin-sdk/tflint"
@@ -118,26 +119,17 @@ type rootVariable struct {
 }
 
 func declaredRootVariable(attrs hclext.Attributes) rootVariable {
-	decl := rootVariable{protection: publicInput}
-	if nullable := attrs["nullable"]; nullable != nil {
-		v, d := nullable.Expr.Value(nil)
-		decl.nonNull = !d.HasErrors() && v.RawEquals(cty.False)
+	readFlag := func(name string, flag *bool) bool {
+		attr := attrs[name]
+		return attr == nil || !gohcl.DecodeExpression(attr.Expr, nil, flag).HasErrors()
 	}
-	for _, name := range []string{"sensitive", "ephemeral"} {
-		flag := attrs[name]
-		if flag == nil {
-			continue
-		}
-		v, d := flag.Expr.Value(nil)
-		if d.HasErrors() {
-			return rootVariable{}
-		}
-		if v.RawEquals(cty.False) {
-			continue
-		}
-		if name != "sensitive" || !v.RawEquals(cty.True) {
-			return rootVariable{}
-		}
+	nullable := true
+	var sensitive, ephemeral bool
+	if !readFlag("nullable", &nullable) || !readFlag("sensitive", &sensitive) || !readFlag("ephemeral", &ephemeral) || ephemeral {
+		return rootVariable{}
+	}
+	decl := rootVariable{protection: publicInput, nonNull: !nullable}
+	if sensitive {
 		decl.protection = sensitiveInput
 	}
 	return decl
