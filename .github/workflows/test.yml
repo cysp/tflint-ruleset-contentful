@@ -68,6 +68,12 @@ jobs:
 
       - run: terraform fmt -check -recursive testdata
 
+      - name: Install companion ruleset
+        if: matrix.tflint_version_file
+        run: |
+          GOBIN="$RUNNER_TEMP" go install github.com/cysp/tflint-ruleset-provider-schema@v0.1.11
+          echo "PROVIDER_SCHEMA_PLUGIN=$RUNNER_TEMP/tflint-ruleset-provider-schema" >> "$GITHUB_ENV"
+
       - run: go test -tags=integration -count=1 -timeout=15m -run '^TestTFLint$' -skip "$SKIP_TESTS" .
         env:
           # Terraform 1.14 and 1.16 require literal provider source addresses.

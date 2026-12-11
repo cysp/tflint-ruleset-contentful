@@ -97,6 +97,6 @@ Run `golangci-lint run` and `golangci-lint fmt --diff` for static analysis and f
 
 To try an unreleased checkout in another root, build with `go build -o /path/to/plugins/tflint-ruleset-contentful .`. Enable `plugin "contentful" { enabled = true }` in that root’s `.tflint.hcl` and run `TFLINT_PLUGIN_DIR=/path/to/plugins tflint`.
 
-CI runs the executable suite on the latest patches of Terraform 1.14, 1.16 and 1.17, paired respectively with TFLint 0.62.0, 0.65.0 and the development pin in `.tool-versions`. The Terraform 1.17 job also exercises evaluated provider sources.
+CI runs the executable suite on the latest patches of Terraform 1.14, 1.16 and 1.17, paired respectively with TFLint 0.62.0, 0.65.0 and the development pin in `.tool-versions`. The Terraform 1.17 job also exercises evaluated provider sources and runs the two-plugin test with the provider-schema ruleset.
 
 Run `goreleaser release --snapshot --clean` followed by `bash scripts/verify-release.sh` to check the release archives and load the host binary with TFLint. For release PRs, publication and recovery, see [Releasing the ruleset](docs/releasing.md).
