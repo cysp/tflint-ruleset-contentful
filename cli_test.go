@@ -53,7 +53,7 @@ func writeFile(t *testing.T, path, contents string) {
 	}
 }
 
-func readFile(t *testing.T, path string) string {
+func readFile(t testing.TB, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -619,9 +619,8 @@ func (field portalField) terraform() map[string]any {
 	return result
 }
 
-func testPortal(t *testing.T) {
-	root := fixture(t)
-	writeFile(t, filepath.Join(root, "marks.tf"), `locals { optional_marks = var.mark == "on" ? ["bold"] : [] }`)
+func portalFields(t testing.TB) []map[string]any {
+	t.Helper()
 	var sample map[string]portalField
 	if err := json.Unmarshal([]byte(readFile(t, "testdata/portal.json")), &sample); err != nil {
 		t.Fatal(err)
@@ -635,6 +634,13 @@ func testPortal(t *testing.T) {
 		field["id"], field["name"], field["required"], field["localized"] = name, name, sample[name].Required, false
 		fields = append(fields, field)
 	}
+	return fields
+}
+
+func testPortal(t *testing.T) {
+	root := fixture(t)
+	writeFile(t, filepath.Join(root, "marks.tf"), `locals { optional_marks = var.mark == "on" ? ["bold"] : [] }`)
+	fields := portalFields(t)
 	rich := map[string]any{"id": "probe", "name": "Probe", "type": "RichText", "required": false, "localized": false}
 	fields = append(fields, rich)
 	body := map[string]any{"provider": "cms.editor", "space_id": "example", "environment_id": "master", "content_type_id": "portal", "name": "Portal", "description": "Fixtures", "display_field": "title", "fields": fields}
