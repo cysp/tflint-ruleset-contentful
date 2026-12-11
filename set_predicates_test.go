@@ -170,19 +170,33 @@ locals {
 
 	t.Run("declared Boolean domain", func(t *testing.T) {
 		src := replaceOnce(t, base, "validations = local.rules", `validations = [anytrue([for id in local.ids: true if id=="SITE" || var.guard]) ? local.bad : local.good]`)
-		writeFile(t, path, src)
-		for _, tc := range []struct{ filename, required, nullable string }{
-			{"guard.tf", "variable \"guard\" {\n type=bool\n nullable=false\n}\n", "variable \"guard\" {type=bool}"},
-			{"guard.tf.json", `{"variable":{"guard":{"type":"bool","nullable":false}}}`, `{"variable":{"guard":{"type":"bool","nullable":true}}}`},
+		for _, tc := range []struct{ name, filename, required, deferred string }{
+			{"native", "guard.tf", "variable \"guard\" {\n type=bool\n nullable=false\n}\n", "variable \"guard\" {type=bool}"},
+			{"JSON", "guard.tf.json", `{"variable":{"guard":{"type":"bool","nullable":false}}}`, `{"variable":{"guard":{"type":"bool","nullable":true}}}`},
+			{"quoted sensitivity", "guard.tf", `variable "guard" {
+  type      = bool
+  nullable  = "false"
+  sensitive = "false"
+}`, `variable "guard" {
+  type      = bool
+  nullable  = "false"
+  sensitive = "true"
+}`},
+			{"quoted ephemerality", "guard.tf.json", `{"variable":{"guard":{"type":"bool","nullable":"false","ephemeral":"false"}}}`, `{"variable":{"guard":{"type":"bool","nullable":"false","ephemeral":"true"}}}`},
 		} {
-			decl := filepath.Join(root, tc.filename)
-			writeFile(t, decl, tc.required)
-			lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
-			writeFile(t, decl, tc.nullable)
-			lint(t, root)
-			if tc.filename == "guard.tf" {
-				writeFile(t, decl, "")
-			}
+			t.Run(tc.name, func(t *testing.T) {
+				root := fixture(t)
+				path, decl := filepath.Join(root, "main.tf"), filepath.Join(root, tc.filename)
+				writeFile(t, path, src)
+				writeFile(t, decl, tc.required)
+				command(t, root, 0, "terraform", "validate")
+				lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
+				writeFile(t, path, replaceOnce(t, src, "min=8,max=2", "min=1,max=2"))
+				lint(t, root)
+				writeFile(t, path, src)
+				writeFile(t, decl, tc.deferred)
+				lint(t, root)
+			})
 		}
 	})
 	t.Run("nested quantifier uses both iterator scopes", func(t *testing.T) {
