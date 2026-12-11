@@ -3,7 +3,6 @@ package main
 import (
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/hashicorp/hcl/v2"
@@ -239,18 +238,6 @@ func (a *expressionReader) usesContentful(requirement *hclext.Attribute) bool {
 		}
 	}
 	return false
-}
-
-func resourceProvider(attr *hclext.Attribute) string {
-	if attr == nil {
-		return "contentful"
-	}
-	if tr, diags := hcl.AbsTraversalForExpr(attr.Expr); !diags.HasErrors() {
-		return tr.RootName()
-	}
-	// Terraform accepts a quoted legacy provider reference.
-	name, _, _ := strings.Cut(literalString(attr.Expr), ".")
-	return name
 }
 
 func literalString(e hcl.Expression) string {

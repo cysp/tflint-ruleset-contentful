@@ -48,6 +48,21 @@ variable "provider_source" {
 		source := readFile(t, filepath.Join(root, "main.tf"))
 		checkBound(t, root, replaceOnce(t, source, "  provider        = cms.editor\n", ""))
 	})
+	t.Run("quoted provider traversal", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		control := replaceOnce(t, readFile(t, path), "provider        = cms.editor", `provider        = " cms . editor "`)
+		src := replaceOnce(t, control, `"bold"`, `"futureMark"`)
+		src = replaceOnce(t, src, `\"message\"`, `\"image/png\"`)
+		writeFile(t, path, src)
+		command(t, root, 0, "terraform", "validate")
+		lintSpans(t, root, "main.tf", src, map[string]string{
+			mistake: `"futureMark"`,
+			`unknown linkMimetypeGroup value "image/png" (at "/linkMimetypeGroup/0")`: `"{\"linkMimetypeGroup\":[\"image/png\"]}"`,
+		})
+		writeFile(t, path, control)
+		lint(t, root)
+	})
 	t.Run("requirements introduced in overrides", func(t *testing.T) {
 		root := fixture(t)
 		versions := filepath.Join(root, "versions.tf")
