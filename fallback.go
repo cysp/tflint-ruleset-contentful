@@ -159,7 +159,7 @@ func (a *expressionReader) optionalSequences(e hcl.Expression, p position) ([2]c
 	if !ok {
 		return [2]cty.Value{}, sources, false
 	}
-	arms, ok := a.conditionalArms(cond)
+	arms, ok := a.conditionalArms(cond, nil)
 	if !ok {
 		return arms, sources, false
 	}

@@ -200,7 +200,7 @@ func (a *expressionReader) collectFilterInput(e hcl.Expression, p position, inpu
 		return raw.Type().IsTupleType(), a.appendFilterTerms(input, e, raw, traced, false, p.element())
 	}
 	if cond, ok := e.(*hclsyntax.ConditionalExpr); ok {
-		arms, public := a.conditionalArms(cond)
+		arms, public := a.conditionalArms(cond, nil)
 		if !public {
 			return false, false
 		}

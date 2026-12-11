@@ -9,6 +9,8 @@ import (
 )
 
 func testConditionalAgreement(t *testing.T) {
+	t.Run("partial arms", testPartialConditionalArms)
+
 	const original = `[jsonencode({ regexp = { pattern = "^abc$", flags = "sumi" } })]`
 	const defs = "\nvariable \"pick\" { type = bool }\n"
 	const selectBounds = "var.pick ? {size={min=9,max=2}} : {size={min=8,max=1}}"
@@ -222,5 +224,162 @@ variable "probe" {
 		// the four combinations admits a value (min=8, max=8).
 		writeFile(t, path, replaceOnce(t, source, "2 : 1", "8 : 1"))
 		lint(t, root)
+	})
+}
+
+func testPartialConditionalArms(t *testing.T) {
+	const original = `[jsonencode({ regexp = { pattern = "^abc$", flags = "sumi" } })]`
+	const problem = "size.max must be at least min"
+	const defs = `
+variable "pick" {
+  type = bool
+  nullable = false
+}
+variable "note" { type = string }
+locals {
+  left  = {size = {min = 9, max = 2}, message = var.note}
+  right = {size = {min = 8, max = 3}, message = var.note}
+  a = jsonencode(local.left)
+  b = jsonencode(local.right)
+}
+`
+	for _, tc := range []struct{ name, rules, span, path string }{
+		{"object", "[jsonencode(var.pick ? local.left : local.right)]", "var.pick ? local.left : local.right", "/size/max"},
+		{"encoded strings", "[var.pick ? local.a : local.b]", "var.pick ? local.a : local.b", "/size/max"},
+		{"validation list", "var.pick ? [local.a] : [local.b]", "var.pick ? [local.a] : [local.b]", "/0/size/max"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := fixture(t)
+			path := filepath.Join(root, "main.tf")
+			src := replaceOnce(t, readFile(t, path), original, tc.rules) + defs
+			writeFile(t, path, src)
+			command(t, root, 0, "terraform", "validate")
+			lintSpans(t, root, "main.tf", src, map[string]string{problem + ` (at "` + tc.path + `")`: tc.span})
+			fixed := replaceOnce(t, src, "min = 9", "min = 1")
+			writeFile(t, path, fixed)
+			lint(t, root)
+			for _, pick := range []string{"false", "true"} {
+				t.Run(pick, func(t *testing.T) {
+					t.Setenv("TF_VAR_pick", pick)
+					if pick == "false" {
+						lint(t, root, problem)
+					} else {
+						lint(t, root)
+					}
+				})
+			}
+			writeFile(t, path, replaceOnce(t, fixed, "min = 8", "min = 2"))
+			lint(t, root)
+			writeFile(t, path, replaceOnce(t, src, "nullable = false", "nullable = false\n  sensitive = true"))
+			lint(t, root)
+		})
+	}
+
+	t.Run("literal encoded arm", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		const choice = `var.pick ? local.a : "{\"size\":{\"min\":8,\"max\":3}}"`
+		src := replaceOnce(t, readFile(t, path), original, "["+choice+"]") + defs
+		writeFile(t, path, src)
+		lintSpans(t, root, "main.tf", src, map[string]string{problem + ` (at "/size/max")`: choice})
+		writeFile(t, path, replaceOnce(t, src, `\"min\":8`, `\"min\":1`))
+		lint(t, root)
+	})
+	t.Run("binding changes the collection conversion", func(t *testing.T) {
+		for _, tc := range []struct{ name, rule string }{
+			{"untyped tuple members", `[jsonencode(var.pick ? {in=[true,var.x]} : {in=[false,var.x,var.y]})]`},
+			{"encoded set members", `[var.pick ? jsonencode({in=toset([true,var.x])}) : jsonencode({in=toset([true,var.y])})]`},
+			{"decoded member type", `[var.pick ? jsonencode({in=toset([true,jsondecode(var.note)])}) : jsonencode({in=toset([false,jsondecode(var.note)])})]`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := fixture(t)
+				path := filepath.Join(root, "main.tf")
+				src := replaceOnce(t, readFile(t, path), original, tc.rule) + defs + "\nvariable \"x\" {}\nvariable \"y\" {}\n"
+				writeFile(t, path, src)
+				lint(t, root)
+				t.Setenv("TF_VAR_x", "abc")
+				t.Setenv("TF_VAR_y", "xyz")
+				t.Setenv("TF_VAR_note", `"abc"`)
+				for _, pick := range []string{"true", "false"} {
+					t.Setenv("TF_VAR_pick", pick)
+					lint(t, root)
+				}
+			})
+		}
+	})
+	t.Run("unresolved set position", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		const marks = `{enabledMarks=toset(["itlaic",var.known_mark]), message=var.note}`
+		const choice = "var.pick ? " + marks + " : " + marks
+		src := replaceOnce(t, readFile(t, path), "validations = local.rules", "validations = [jsonencode("+choice+")]") + defs + "\nvariable \"known_mark\" { type=string }\n"
+		writeFile(t, path, src)
+		lint(t, root)
+		t.Setenv("TF_VAR_known_mark", "bold")
+		t.Setenv("TF_VAR_note", "stored")
+		lintSpans(t, root, "main.tf", src, map[string]string{`unknown enabledMarks value "itlaic"; did you mean "italic"? (at "/enabledMarks/1")`: choice})
+		writeFile(t, path, strings.ReplaceAll(src, "itlaic", "italic"))
+		lint(t, root)
+	})
+	t.Run("implicit set conversion", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		const choice = `var.pick ? {enabledMarks=["itlaic",var.known_mark]} : {enabledMarks=var.held}`
+		src := replaceOnce(t, readFile(t, path), "validations = local.rules", "validations = [jsonencode("+choice+")]") + defs + `
+variable "known_mark" { type=string }
+variable "held" {
+  type=set(string)
+  default=["itlaic"]
+}
+`
+		writeFile(t, path, src)
+		lint(t, root)
+		t.Setenv("TF_VAR_known_mark", "bold")
+		lint(t, root)
+		for _, pick := range []string{"true", "false"} {
+			t.Setenv("TF_VAR_pick", pick)
+			lint(t, root, `unknown enabledMarks value "itlaic"`)
+		}
+		writeFile(t, path, strings.ReplaceAll(src, "itlaic", "italic"))
+		lint(t, root)
+	})
+	t.Run("converted bounds", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		const choice = "var.pick ? local.left : local.right"
+		src := replaceOnce(t, readFile(t, path), original, "[jsonencode("+choice+")]") + defs
+		src = replaceOnce(t, src, "min = 8, max = 3", `min = "8", max = 3`)
+		writeFile(t, path, src)
+		lintSpans(t, root, "main.tf", src, map[string]string{`size.min must be number (got string) (at "/size/min")`: choice})
+		src = replaceOnce(t, src, `min = "8"`, "min = 1")
+		writeFile(t, path, src)
+		lint(t, root)
+	})
+	t.Run("caught endpoint conversion", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		src := replaceOnce(t, readFile(t, path), original, "[jsonencode(var.pick ? local.left : local.right)]") + defs
+		for _, endpoint := range []string{"max = 2", "max = 3"} {
+			src = replaceOnce(t, src, endpoint, "max = try(length([tonumber(var.note)]), 10)")
+		}
+		writeFile(t, path, src)
+		lint(t, root)
+		t.Setenv("TF_VAR_note", "unconvertible")
+		lint(t, root)
+		t.Setenv("TF_VAR_note", "5")
+		lint(t, root, problem)
+	})
+	t.Run("reachable fallback", func(t *testing.T) {
+		root := fixture(t)
+		path := filepath.Join(root, "main.tf")
+		const rules = `[try(jsonencode(var.pick ? {size={min=8,max=3},message=tostring(tonumber(var.note))} : {size={min=9,max=2},message=tostring(tonumber(var.note))}), jsonencode({size={min=1,max=3}}))]`
+		src := replaceOnce(t, readFile(t, path), original, rules) + defs
+		writeFile(t, path, src)
+		lint(t, root)
+		t.Setenv("TF_VAR_note", "unconvertible")
+		lint(t, root)
+		t.Setenv("TF_VAR_note", "5")
+		t.Setenv("TF_VAR_pick", "true")
+		lint(t, root, problem)
 	})
 }
