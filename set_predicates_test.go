@@ -4,6 +4,7 @@ package main
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -11,12 +12,27 @@ func testFiniteSetPredicates(t *testing.T) {
 	root := fixture(t)
 	path := filepath.Join(root, "main.tf")
 	base := replaceOnce(t, readFile(t, path), `type        = "RichText"`, `type        = "Symbol"`) + `
+variable "second" {
+  type=bool
+  nullable=false
+}
 variable "pick" {
   type=bool
   nullable=false
 }
 locals {
   ids=setunion(toset(["SITE"]),toset(var.pick ? ["HELP"] : []))
+  selected=[for id in sort(tolist(local.ids)): id if id=="SITE"]
+  word=[for id in sort(tolist(local.ids)): "true" if id=="SITE"]
+  maybe_word=[for id in sort(tolist(local.ids)): var.pick ? "invalid" : "true" if id=="SITE"]
+  single=length(local.selected)==1
+  filenames=[for id in sort(tolist(local.ids)): "main.tf" if id=="SITE"]
+  protected=[for id in sort(tolist(local.ids)): sensitive(id) if id=="SITE"]
+  fallible=[for id in sort(tolist(local.ids)): tonumber(id=="HELP"?"invalid":"1") if true]
+  empty=[for id in sort(tolist(local.ids)): id if id=="GONE"]
+  several=[for id in sort(tolist(setunion(local.ids,["MORE"]))): id if id!="HELP"]
+  guarded=[for id in sort(tolist(local.ids)): id if try(tobool(var.pick ? "invalid" : "true"),false)]
+  optional=[for id in sort(tolist(local.ids)): id if id=="HELP"]
   size=core::length(local.ids)
   enough=local.size >= 1
   converted=setunion(["SITE", 1],toset(var.pick ? ["HELP"] : []))
@@ -39,6 +55,29 @@ locals {
 		name, guard string
 		warn        bool
 	}{
+		{"set upper bound with two unresolved operands", `length(local.ids)<=length([var.pick,var.second])`, true},
+		{"filtered length", `length(local.selected)==1`, true},
+		{"filtered guard alias", `local.single`, true},
+		{"filtered convertible Boolean guard", `one(local.word)`, true},
+		{"filtered invalid Boolean guard", `one(local.maybe_word)`, false},
+		{"filtered index", `local.selected[0]=="SITE"`, true},
+		{"filtered single member", `one(local.selected)=="SITE"`, true},
+		{"filtered repeated local", `join(",",local.selected)==one(local.selected)`, true},
+		{"filtered join", `join(",",local.selected)=="SITE"`, true},
+		{"filtered list conversion", `tolist(local.selected)==tolist(["SITE"])`, true},
+		{"filtered JSON encoding", `jsonencode(local.selected)==jsonencode(["SITE"])`, true},
+		{"filtered list single member", `one(tolist(local.selected))=="SITE"`, true},
+		{"filtered set single member", `one(toset(local.selected))=="SITE"`, true},
+		{"filtered empty single member", `core::one(local.empty)==null`, true},
+		{"filtered caught excess members", `try(one(local.several),"fallback")=="fallback"`, true},
+		{"filtered caught error changes the filter", `length(local.guarded)>0`, false},
+		{"filtered optional member", `one(local.optional)=="HELP"`, false},
+		{"filtered caught index", `try(local.optional[0],"NONE")=="HELP"`, false},
+		{"filtered host-only call under try", `try(file(one(local.filenames))=="absent",true)`, false},
+		{"filtered protected member", `length(local.protected)==1`, false},
+		{"filtered fallible comparison operand", `length(local.selected)==try(length([tonumber(var.key)]),2)`, false},
+		{"filtered caught conversion in comparison", `length(local.selected)==try(length([tonumber(var.pick ? "bad" : "1")]),2)`, false},
+		{"filtered fallible row", `try(length(local.fallible),0)>0`, false},
 		{"any required", `anytrue([for id in local.ids:id=="SITE"])`, true},
 		{"all possible", `core::alltrue([for id in local.ids:id!="GONE"])`, true},
 		{"required false", `!alltrue([for id in local.ids:id!="SITE"])`, true},
@@ -228,6 +267,28 @@ locals {
 				}
 				lint(t, root)
 			})
+		}
+	})
+	for _, tc := range []struct{ name, arms string }{
+		{"unknown unselected string", "local.bad : var.serialized"},
+		{"unknown selected message", "jsonencode({size={min=8,max=2},message=var.serialized}) : local.good"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := replaceOnce(t, base, "validations = local.rules", "validations = [one(local.selected)==\"SITE\" ? "+tc.arms+"]")
+			writeFile(t, path, src)
+			lintSpans(t, root, "main.tf", src, map[string]string{"size.max must be at least min": "2"})
+			writeFile(t, path, strings.ReplaceAll(src, "min=8,max=2", "min=1,max=2"))
+			lint(t, root)
+		})
+	}
+	t.Run("filtered guard with converted arm", func(t *testing.T) {
+		const validation = `[length(local.selected)==1 ? jsonencode({regexp={pattern=tolist([1,jsondecode(var.pick ? "\"a\"" : "\"b\"")])[0]}}) : local.good]`
+		src := replaceOnce(t, base, "validations = local.rules", "validations = "+validation)
+		writeFile(t, path, src)
+		lint(t, root)
+		for _, pick := range []string{"false", "true"} {
+			t.Setenv("TF_VAR_pick", pick)
+			lint(t, root)
 		}
 	})
 	t.Run("count supplies the index", func(t *testing.T) {

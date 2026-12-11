@@ -9,6 +9,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
+	"github.com/zclconf/go-cty/cty/function"
 )
 
 // A public sequence may have an unknown length while every possible member is
@@ -148,9 +149,13 @@ func (a *expressionReader) visitPartialRows(e *hclsyntax.ForExpr, use rowUse, bu
 // A host-only call returns a placeholder in a scoped context. A surrounding
 // operation can discard that unknown, even when the real call would fail.
 func implementedIterationCalls(expr hcl.Expression) bool {
+	return callsImplemented(expr, pureFunctions)
+}
+
+func callsImplemented(expr hcl.Expression, functions map[string]function.Function) bool {
 	ok := true
 	visitFunctionCalls(expr, func(call *hclsyntax.FunctionCallExpr) {
-		_, implemented := pureFunctions[call.Name]
+		_, implemented := functions[call.Name]
 		ok = ok && implemented
 	})
 	return ok

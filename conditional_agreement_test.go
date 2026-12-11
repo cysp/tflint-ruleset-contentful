@@ -106,6 +106,7 @@ func testConditionalAgreement(t *testing.T) {
 			"jsonencode(var.pick ? sensitive({size={min=9,max=2}}) : {size={min=8,max=1}})",
 			"jsonencode(var.pick ? {regexp={pattern=123,flags=\"\"}} : {regexp={pattern=456}})",
 			"jsonencode(var.pick ? {size={min=9,max=2}} : {size={min=8,max=element([],0)}})",
+			`var.pick ? jsonencode({regexp={pattern=one([tolist([1,jsondecode(var.key)])[0]])}}) : jsonencode({regexp={pattern=one([tolist([2,jsondecode(var.key)])[0]])}})`,
 		} {
 			writeFile(t, path, replaceOnce(t, base, original, "["+rule+"]"))
 			lint(t, root)
