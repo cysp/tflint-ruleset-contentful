@@ -10,6 +10,7 @@ import (
 )
 
 func TestAuthoredContract(t *testing.T) {
+	const resourceSource = `{"nodes":{"resource-hyperlink":{"validations":[],"allowedResources":[{"type":"Contentful:Entry","source":"crn:contentful:::content:spaces/%s","contentTypes":["article"]}]}}}`
 	cases := []struct{ typ, link, json, want string }{
 		{"Symbol", "", `{}`, "exactly one selector"},
 		{"Symbol", "", `{"message":null}`, "exactly one selector"},
@@ -70,6 +71,9 @@ func TestAuthoredContract(t *testing.T) {
 		{"Text", "", `{"prohibitRegexp":{"pattern":"a","flags":"d"}}`, "unsupported prohibitRegexp flag"},
 		{"RichText", "", `{"enabledNodeTypes":["quote","blockquote","document","text","table-header-cell","paragraph","list-item","table-row","table-cell"]}`, ""},
 		{"RichText", "", `{"enabledMarks":[3]}`, "must be string"},
+		// The escaped Kelvin sign decodes to U+212A even though its NFC form is ASCII K.
+		{"RichText", "", fmt.Sprintf(resourceSource, `\u212a`), "resource source must be a Contentful space or environment CRN"},
+		{"RichText", "", fmt.Sprintf(resourceSource, "K"), ""},
 		{"RichText", "", `{"nodes":{"futureNode":[]}}`, `unsupported nodes member "futureNode"`},
 		{"RichText", "", `{"nodes":{"asset-hyperlink":[{"linkContentType":["author"]}]}}`, "linkContentType does not apply to the asset-hyperlink node"},
 		{"RichText", "", `{"nodes":{"hyperlink":[{"size":{"min":1}}]}}`, ""},
