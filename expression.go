@@ -341,10 +341,13 @@ func (a *expressionReader) readBound(e hcl.Expression, p position, bound boundVa
 			return a.readBound(branch, p, bound)
 		}
 		if _, project := p.(schemaPosition); project && p != spaceIDAttribute {
-			if arms, ok := a.conditionalArms(n); ok {
+			if arms, ok := a.conditionalArms(n, p); ok {
 				v := a.readEvaluated(e, p, bound)
 				if v.kind == "" && !v.marked {
-					v.choices = &[2]value{fromValue(arms[0], at, p), fromValue(arms[1], at, p)}
+					v.choices = &[2]value{
+						a.conditionalValue(n.TrueResult, arms[0], at, p),
+						a.conditionalValue(n.FalseResult, arms[1], at, p),
+					}
 				}
 				return v
 			}
