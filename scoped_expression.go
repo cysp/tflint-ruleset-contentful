@@ -643,6 +643,9 @@ func (a *expressionReader) readMerge(call *hclsyntax.FunctionCallExpr, p positio
 
 func (a *expressionReader) branch(e *hclsyntax.ConditionalExpr) hcl.Expression {
 	test, err := convert.Convert(a.evaluate(e.Condition), cty.Bool)
+	if err == nil && !test.IsKnown() && !test.IsMarked() {
+		return a.filteredBranch(e)
+	}
 	if err != nil || test.IsMarked() || !test.IsKnown() || test.IsNull() {
 		return nil
 	}
