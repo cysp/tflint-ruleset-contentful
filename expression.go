@@ -609,7 +609,8 @@ func fromValue(v cty.Value, at origin, p position) value {
 	if n.marked || !v.IsKnown() {
 		return n
 	}
-	if p == spaceIDAttribute {
+	if p == spaceIDAttribute || p == encodedRule {
+		// Both provider positions require a string and accept convertible primitives.
 		var err error
 		v, err = convert.Convert(v, cty.String)
 		if err != nil {
@@ -617,8 +618,7 @@ func fromValue(v cty.Value, at origin, p position) value {
 		}
 	}
 	if p == encodedRule {
-		// Terraform owns the outer attribute type.
-		if v.IsNull() || v.Type() != cty.String {
+		if v.IsNull() {
 			return n
 		}
 		decoded := value{at: at}
