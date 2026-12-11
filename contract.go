@@ -42,7 +42,14 @@ const (
 	nodeTypes        = restrictionNodes + " document paragraph text heading-1 heading-2 heading-3 heading-4 heading-5 heading-6 ordered-list unordered-list list-item hr blockquote quote table table-row table-cell table-header-cell"
 )
 
-func contains(words, s string) bool { return slices.Contains(strings.Fields(words), s) }
+func contains(words, s string) bool {
+	for word := range strings.FieldsSeq(words) {
+		if word == s {
+			return true
+		}
+	}
+	return false
+}
 
 type issue struct {
 	message string
